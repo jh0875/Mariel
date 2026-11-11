@@ -5,8 +5,8 @@ import { exec } from 'node:child_process'
 
 // Se importan después de silenciar el aviso de node:sqlite (los import estáticos se resuelven antes).
 const { createApp } = await import('./app')
-const { autoBackup, cleanupLeftovers, RecoveryError, startAutoBackupTimer } = await import('./lib/backup')
-const { DB_PATH, BACKUP_DIR, UpgradeBackupError } = await import('./db')
+const { autoBackup, cleanupLeftovers, startAutoBackupTimer } = await import('./lib/backup')
+const { DB_PATH, BACKUP_DIR, PREVIOUS_PATH, RecoveryError, UpgradeBackupError } = await import('./db')
 
 const PORT = Number(process.env.PORT || 3030)
 const HOST = '127.0.0.1'
@@ -44,23 +44,26 @@ function alreadyOpen() {
 // Si ya está abierto, no tocamos nada (ni limpieza ni copias): solo abrimos el navegador.
 if (await isVinohRunning()) alreadyOpen()
 
+/** Una restauración se cortó a la mitad y no pudimos volver a poner tus datos en su lugar. */
+function recoveryFailed(err: Error): never {
+  // NO seguimos: si arrancáramos, el programa crearía una base vacía en lugar de la tuya.
+  say()
+  say('⚠️  La última vez el programa se cerró en el medio de una restauración y hay que terminar de acomodar tus datos.')
+  say('    Intentamos hacerlo solos y no se pudo mover el archivo (puede tenerlo tomado un antivirus, OneDrive u otra')
+  say('    ventana de VINOH!, o faltar permiso o espacio en el disco).')
+  say(`    Motivo técnico: ${err.message}`)
+  say('    Tus datos NO se perdieron: están en el archivo')
+  say(`    ${PREVIOUS_PATH}`)
+  say('    Cerrá todo, esperá un minuto y volvé a abrir VINOH!: lo vamos a intentar de nuevo.')
+  say('    Si sigue sin poder, reiniciá la computadora y volvé a abrirlo.')
+  say()
+  process.exit(1)
+}
+
 try {
   cleanupLeftovers()
 } catch (err) {
-  if (err instanceof RecoveryError) {
-    // Una restauración se cortó a la mitad y no pudimos volver a poner tus datos en su lugar.
-    // NO seguimos: si arrancáramos, el programa crearía una base vacía.
-    say()
-    say('⚠️  La última vez el programa se cerró en el medio de una restauración y hay que terminar de acomodar tus datos.')
-    say('    Intentamos hacerlo solos pero algo tiene el archivo tomado (un antivirus, OneDrive, otra ventana de VINOH!…).')
-    say(`    Motivo técnico: ${err.message}`)
-    say('    Tus datos NO se perdieron: están en el archivo')
-    say(`    ${DB_PATH}.previous`)
-    say('    Cerrá todo, esperá un minuto y volvé a abrir VINOH!: lo vamos a intentar de nuevo.')
-    say('    Si sigue sin poder, reiniciá la computadora y volvé a abrirlo.')
-    say()
-    process.exit(1)
-  }
+  if (err instanceof RecoveryError) recoveryFailed(err)
   throw err
 }
 
@@ -68,6 +71,7 @@ let app: ReturnType<typeof createApp>
 try {
   app = createApp()
 } catch (err) {
+  if (err instanceof RecoveryError) recoveryFailed(err)
   if (err instanceof UpgradeBackupError) {
     // La base está bien: lo que falló es la copia previa a actualizarla (disco lleno, sin permiso).
     say()

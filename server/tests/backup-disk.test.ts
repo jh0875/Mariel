@@ -323,4 +323,104 @@ describe('Revisión de seguridad: lo que corre después de restaurar tiene vuelt
     expect(fs.existsSync(DB_PATH + '.previous')).toBe(false)
     expect((await call('GET', '/dashboard')).status).toBe(200)
   })
+
+  /** Hace fallar fs.renameSync solo cuando se mueve `from` (como un antivirus que lo tiene tomado). */
+  function lockRename(from: string) {
+    const real = fs.renameSync.bind(fs)
+    return vi.spyOn(fs, 'renameSync').mockImplementation((a, b) => {
+      if (String(a) === from) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+      return real(a, b)
+    })
+  }
+  const PREV = DB_PATH + '.previous'
+
+  it('si la vuelta atrás no puede mover el archivo, no se crea una base vacía y al reabrir se recupera', async () => {
+    run("INSERT INTO products (name, price_retail) VALUES ('Antes de restaurar', 1)")
+    const before = productNames()
+    const lock = lockRename(PREV)
+    try {
+      expect(() =>
+        backup.restoreFromFile(good, {
+          afterOpen: () => {
+            throw new Error('falla simulada')
+          },
+        }),
+      ).toThrow(/Tus datos están a salvo: cerrá VINOH! y volvé a abrirlo/)
+    } finally {
+      lock.mockRestore()
+    }
+    // La base real quedó a salvo en ".previous"…
+    expect(fs.existsSync(PREV)).toBe(true)
+    expect(fs.existsSync(DB_PATH)).toBe(false)
+    // …y el programa NO crea una vacía en su lugar: ni al abrir la base ni desde la API.
+    expect(() => dbMod.db()).toThrow(backup.RecoveryError)
+    const r = await call('GET', '/dashboard')
+    expect(r.status).toBe(503)
+    expect(r.body.error).toMatch(/Tus datos están a salvo/)
+    expect(fs.existsSync(DB_PATH)).toBe(false)
+    // Al volver a abrir el programa, se acomoda sola.
+    backup.cleanupLeftovers()
+    expect(productNames()).toEqual(before)
+    expect(fs.existsSync(PREV)).toBe(false)
+  })
+
+  it('si falla el primer paso (apartar la base real), la vuelta atrás no borra la base real', () => {
+    run("INSERT INTO products (name, price_retail) VALUES ('Antes de restaurar', 1)")
+    const before = productNames()
+    const lock = lockRename(DB_PATH)
+    try {
+      expect(() => backup.restoreFromFile(good)).toThrow(/volvimos a dejar tus datos como estaban/)
+    } finally {
+      lock.mockRestore()
+    }
+    expect(productNames()).toEqual(before)
+    expect(fs.existsSync(PREV)).toBe(false)
+  })
+
+  it('si quedaron la base y la ".previous", la anterior se guarda como copia antes de borrarla', () => {
+    closeDatabase()
+    fs.copyFileSync(good, PREV)
+    const count = () => backups().filter((f) => f.startsWith('vinoh-antes-de-restaurar-')).length
+    const n = count()
+    backup.cleanupLeftovers()
+    expect(fs.existsSync(PREV)).toBe(false)
+    expect(count()).toBe(n + 1)
+    expect(productNames()).toEqual(['Original'])
+  })
+
+  it('si no puede guardar la ".previous" como copia, no la borra', () => {
+    closeDatabase()
+    fs.writeFileSync(PREV, 'no soy una base')
+    const copy = vi.spyOn(fs, 'copyFileSync').mockImplementation(() => {
+      throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' })
+    })
+    try {
+      backup.cleanupLeftovers()
+    } finally {
+      copy.mockRestore()
+    }
+    expect(fs.readFileSync(PREV, 'utf8')).toBe('no soy una base')
+    expect(productNames()).toEqual(['Original'])
+    fs.rmSync(PREV)
+  })
+
+  it('si una mudanza se cortó después de mover el -wal, lo devuelve antes de abrir la base (no se pierden cambios)', () => {
+    closeDatabase()
+    // Armamos una base cuyo último cambio está SOLO en el -wal.
+    const snap = path.join(DIR, 'snap.db')
+    const c = new DatabaseSync(DB_PATH)
+    c.exec('PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0')
+    fs.copyFileSync(DB_PATH, snap)
+    c.exec("INSERT INTO products (name, price_retail) VALUES ('Solo en el wal', 1)")
+    fs.copyFileSync(DB_PATH + '-wal', PREV + '-wal') // el -wal ya se había mudado…
+    c.close()
+    fs.copyFileSync(snap, DB_PATH) // …y el principal no
+    for (const ext of ['-wal', '-shm']) fs.rmSync(DB_PATH + ext, { force: true })
+    fs.rmSync(snap)
+
+    expect(() => dbMod.db()).toThrow(backup.RecoveryError) // no abre la base sin su -wal
+    backup.cleanupLeftovers()
+    expect(fs.existsSync(PREV + '-wal')).toBe(false)
+    expect(productNames()).toContain('Solo en el wal')
+  })
 })

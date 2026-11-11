@@ -2,6 +2,7 @@
 import type { ErrorRequestHandler, Request } from 'express'
 import { ZodError, type ZodTypeAny, type z } from 'zod'
 import { endOfMonth, startOfMonth, today } from '../../shared/dates'
+import { RecoveryError } from '../db'
 
 /** Error con código HTTP y mensaje pensado para mostrarle al usuario. */
 export class HttpError extends Error {
@@ -147,6 +148,14 @@ export const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
   }
   if (err instanceof ZodError) {
     res.status(400).json({ error: zodMessage(err), details: err.issues })
+    return
+  }
+  if (err instanceof RecoveryError) {
+    // Una restauración quedó sin terminar: la base no se abre (para no crear una vacía) hasta reiniciar.
+    console.error('[VINOH] Restauración sin terminar:', err.message)
+    res.status(503).json({
+      error: 'Tus datos están a salvo, pero una restauración quedó sin terminar. Cerrá VINOH! y volvé a abrirlo: termina de acomodarlos solo.',
+    })
     return
   }
   const msg = String(err?.message || err)

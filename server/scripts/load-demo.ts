@@ -2,8 +2,16 @@
 import '../lib/quiet'
 
 const { loadDemoData } = await import('../seed/demo')
-const { DB_PATH } = await import('../db')
-const { createBackup } = await import('../lib/backup')
+const { DB_PATH, RecoveryError } = await import('../db')
+const { cleanupLeftovers, createBackup } = await import('../lib/backup')
+// Igual que al abrir el programa: si una restauración quedó sin terminar, primero se acomodan los datos.
+try {
+  cleanupLeftovers()
+} catch (err) {
+  if (!(err instanceof RecoveryError)) throw err
+  console.error(`❌ Una restauración quedó sin terminar y no se pudo acomodar (${err.message}). Abrí VINOH! normalmente para resolverlo; no cargamos el ejemplo.`)
+  process.exit(1)
+}
 try {
   createBackup('antes-de-demo')
 } catch {

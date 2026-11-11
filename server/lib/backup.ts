@@ -13,7 +13,9 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { BACKUP_DIR, DB_PATH, IN_MEMORY, REQUIRED_TABLES, SCHEMA_VERSION, closeDatabase, db, migrate } from '../db'
+import { BACKUP_DIR, DB_PATH, IN_MEMORY, PREVIOUS_PATH, RecoveryError, REQUIRED_TABLES, SCHEMA_VERSION, closeDatabase, db, migrate } from '../db'
+
+export { RecoveryError }
 import { today, toISODate } from '../../shared/dates'
 
 /** Copias automáticas que se guardan (una por día → un mes). */
@@ -48,9 +50,13 @@ function rm(file: string) {
   }
 }
 
-/** Borra un archivo .db y sus acompañantes de SQLite (-wal, -shm, -journal). */
+/**
+ * Borra un archivo .db y sus acompañantes de SQLite (-wal, -shm, -journal). Los acompañantes van
+ * primero y el principal al final: si se corta en el medio, nunca queda un -wal suelto de una base
+ * que ya no está (y que después se podría confundir con el de otra).
+ */
 function rmDb(file: string) {
-  for (const ext of ['', '-wal', '-shm', '-journal']) rm(file + ext)
+  for (const ext of ['-wal', '-shm', '-journal', '']) rm(file + ext)
 }
 
 function newBackupFile(label: string): string {
@@ -284,11 +290,100 @@ export function isValidVinohDb(file: string): boolean {
   }
 }
 
+/**
+ * Muda una base CERRADA de lugar. El -shm se borra (SQLite lo rehace solo), el -wal se mueve primero
+ * y el archivo principal AL FINAL. Así "el principal ya está en el destino" quiere decir "la mudanza
+ * terminó"; si se corta antes, el principal sigue en el origen y un -wal que ya esté en el destino es
+ * suyo (por eso, si el origen no tiene -wal, el del destino no se toca). Nunca pisa una base que ya
+ * esté en el destino: en ese caso no hace nada y avisa.
+ */
 function moveDb(from: string, to: string) {
-  rmDb(to)
-  for (const ext of ['', '-wal', '-shm']) {
-    if (fs.existsSync(from + ext)) fs.renameSync(from + ext, to + ext)
+  if (fs.existsSync(to)) throw new Error(`ya existe ${path.basename(to)}`)
+  rm(from + '-shm')
+  rm(to + '-shm')
+  if (fs.existsSync(from + '-wal')) fs.renameSync(from + '-wal', to + '-wal')
+  fs.renameSync(from, to)
+}
+
+/** Si una mudanza de vinoh.db a ".previous" se cortó después de mover el -wal, lo devuelve. */
+function undoPartialMove() {
+  const wal = PREVIOUS_PATH + '-wal'
+  if (fs.existsSync(DB_PATH) && !fs.existsSync(PREVIOUS_PATH) && fs.existsSync(wal) && !fs.existsSync(DB_PATH + '-wal')) {
+    fs.renameSync(wal, DB_PATH + '-wal')
   }
+}
+
+/** Copia una base cerrada a `dest` como un solo archivo (y si no se puede leer, el archivo tal cual). */
+function copyClosedDb(src: string, dest: string) {
+  let conn: DatabaseSync | null = null
+  try {
+    conn = new DatabaseSync(src)
+    conn.exec(`VACUUM INTO ${sqlQuote(dest)}`)
+    return
+  } catch {
+    rmDb(dest) // no se pudo leer como base: va el archivo tal cual
+  } finally {
+    try {
+      conn?.close()
+    } catch {
+      /* ya estaba cerrada */
+    }
+  }
+  fs.copyFileSync(src, dest)
+  if (fs.existsSync(src + '-wal')) fs.copyFileSync(src + '-wal', dest + '-wal')
+}
+
+/**
+ * Están vinoh.db Y vinoh.db.previous: una restauración llegó a poner la copia nueva pero no a borrar
+ * la anterior. La anterior NUNCA se borra sin copia: primero se guarda en backups como "antes de
+ * restaurar" y recién después se borra. Si no se puede guardar, se deja donde está.
+ * Devuelve true si ya no queda ninguna ".previous".
+ */
+function archivePrevious(): boolean {
+  if (!fs.existsSync(PREVIOUS_PATH)) return true
+  if (!fs.existsSync(DB_PATH)) return false // eso no es una sobra: es una recuperación pendiente
+  const file = newBackupFile('antes-de-restaurar')
+  try {
+    copyClosedDb(PREVIOUS_PATH, file)
+  } catch (err) {
+    rmDb(file)
+    console.warn('[VINOH] No se pudo guardar aparte vinoh.db.previous; se deja donde está:', (err as Error).message)
+    return false
+  }
+  rmDb(PREVIOUS_PATH)
+  try {
+    prune()
+  } catch {
+    /* ordenar copias viejas puede esperar */
+  }
+  return !fs.existsSync(PREVIOUS_PATH)
+}
+
+/**
+ * Deshace una restauración que falló a mitad de camino. Devuelve false si no pudo volver a poner la
+ * base real en su lugar (queda a salvo en ".previous" y el próximo arranque lo reintenta).
+ */
+function rollbackRestore(staging: string): boolean {
+  try {
+    closeDatabase()
+  } catch {
+    /* ya estaba cerrada */
+  }
+  let ok = true
+  try {
+    if (fs.existsSync(PREVIOUS_PATH)) {
+      // La base real ya se había mudado a ".previous": lo que haya en vinoh.db es la copia nueva.
+      rmDb(DB_PATH)
+      moveDb(PREVIOUS_PATH, DB_PATH)
+    } else {
+      // La base real nunca dejó su lugar: no se borra nada; solo vuelve su -wal si se había movido.
+      undoPartialMove()
+    }
+  } catch {
+    ok = false
+  }
+  rmDb(staging)
+  return ok
 }
 
 /** Abre la base que quedó en DB_PATH y la prueba con una consulta real. */
@@ -327,25 +422,33 @@ export function restoreFromFile(sourceFile: string, opts: { afterOpen?: () => vo
     throw err
   }
 
-  const previous = DB_PATH + '.previous'
+  // Una ".previous" que sobró de una restauración anterior (que sí terminó): se guarda aparte.
+  if (!archivePrevious()) {
+    rmDb(staging)
+    throw new RestoreError('Quedó un archivo de una restauración anterior que no pudimos ordenar. No cambiamos nada: cerrá VINOH!, volvé a abrirlo y probá de nuevo.')
+  }
+
+  // Se vuelcan los cambios al archivo principal antes de cerrar: así casi siempre se muda un solo archivo.
+  try {
+    db().exec('PRAGMA wal_checkpoint(TRUNCATE)')
+  } catch {
+    /* base dañada: se muda igual, con su -wal */
+  }
   closeDatabase()
   try {
-    moveDb(DB_PATH, previous)
-    moveDb(staging, DB_PATH)
+    moveDb(DB_PATH, PREVIOUS_PATH)
+    moveDb(staging, DB_PATH) // la copia ya revisada (cerrada y sin -wal)
     reopenAndProbe()
     // Lo que el programa necesita hacer con la base nueva (ej. asegurar cuentas y medios de pago):
     // si falla, también se vuelve a la base anterior.
     opts.afterOpen?.()
   } catch (err) {
     // Algo falló con la base nueva: volvemos a dejar la de antes.
-    try {
-      closeDatabase()
-    } catch {
-      /* ya estaba cerrada */
+    if (!rollbackRestore(staging)) {
+      throw new RestoreError(
+        'No pudimos abrir esa copia y, al volver a dejar tus datos como estaban, algo tenía el archivo tomado. Tus datos están a salvo: cerrá VINOH! y volvé a abrirlo, que termina de acomodarlos solo.',
+      )
     }
-    rmDb(DB_PATH)
-    if (fs.existsSync(previous)) moveDb(previous, DB_PATH)
-    rmDb(staging)
     try {
       db()
     } catch {
@@ -353,7 +456,7 @@ export function restoreFromFile(sourceFile: string, opts: { afterOpen?: () => vo
     }
     throw new RestoreError(`No pudimos abrir esa copia, así que volvimos a dejar tus datos como estaban (${(err as Error).message}).`)
   }
-  rmDb(previous)
+  rmDb(PREVIOUS_PATH)
 }
 
 /** Igual que restoreFromFile pero desde un archivo subido (Buffer). */
@@ -372,24 +475,20 @@ export function restoreFromBuffer(buf: Buffer, opts: { afterOpen?: () => void } 
  * Limpieza al arrancar: archivos de trabajo que quedaron de una restauración cortada y copias
  * vacías (de un intento de copia que falló).
  */
-/** No se pudo recuperar la base después de una restauración cortada: NO hay que seguir arrancando. */
-export class RecoveryError extends Error {}
-
 export function cleanupLeftovers() {
   if (IN_MEMORY) return
-  // 1) Recuperación de datos (NO es limpieza): si quedó una ".previous" es porque el programa se
-  //    cortó en el medio de una restauración. Si la base actual no existe, se recupera la anterior.
-  //    Si eso falla (archivo tomado por el antivirus, OneDrive…), se corta el arranque: seguir
-  //    crearía una base vacía y en el arranque siguiente se borraría la ".previous" con tus datos.
-  const previous = DB_PATH + '.previous'
-  if (fs.existsSync(previous) && !fs.existsSync(DB_PATH)) {
-    try {
-      recoverPrevious(previous)
-    } catch (err) {
-      throw new RecoveryError((err as Error).message)
-    }
+  // 1) Recuperación de datos (NO es limpieza): si el programa se cortó en el medio de una
+  //    restauración, la base real puede haber quedado en ".previous" (o solo su -wal). Se vuelve a
+  //    poner en su lugar. Si no se puede (archivo tomado, sin permiso…), se corta el arranque.
+  try {
+    if (fs.existsSync(PREVIOUS_PATH) && !fs.existsSync(DB_PATH)) moveDb(PREVIOUS_PATH, DB_PATH)
+    undoPartialMove()
+  } catch (err) {
+    throw new RecoveryError((err as Error).message)
   }
-  // 2) Limpieza: si algo no se puede (permisos, carpeta rara), se avisa y se sigue arrancando.
+  // 2) Si quedaron las dos, la anterior se guarda como copia "antes de restaurar" (nunca se borra sin copia).
+  archivePrevious()
+  // 3) Limpieza: si algo no se puede (permisos, carpeta rara), se avisa y se sigue arrancando.
   try {
     cleanupLeftoversUnsafe()
   } catch (err) {
@@ -397,23 +496,9 @@ export function cleanupLeftovers() {
   }
 }
 
-/**
- * Vuelve a poner la ".previous" como base. Primero sus archivos acompañantes (-wal/-shm) y al final
- * el principal: si se corta en el medio, la ".previous" principal sigue ahí y el próximo arranque lo
- * vuelve a intentar sin borrar nada (por eso no se usa moveDb, que primero borra el destino).
- */
-function recoverPrevious(previous: string) {
-  for (const ext of ['-wal', '-shm']) {
-    if (fs.existsSync(previous + ext)) fs.renameSync(previous + ext, DB_PATH + ext)
-  }
-  fs.renameSync(previous, DB_PATH)
-}
-
 function cleanupLeftoversUnsafe() {
   rmDb(DB_PATH + '.restoring')
-  // La ".previous" solo se borra si la base actual existe (ya se recuperó o la restauración terminó).
-  const previous = DB_PATH + '.previous'
-  if (fs.existsSync(previous) && fs.existsSync(DB_PATH)) rmDb(previous)
+  if (!fs.existsSync(PREVIOUS_PATH)) rm(PREVIOUS_PATH + '-shm') // descartable: SQLite lo rehace
   if (!fs.existsSync(BACKUP_DIR)) return
   for (const f of fs.readdirSync(BACKUP_DIR)) {
     const full = path.join(BACKUP_DIR, f)

@@ -80,7 +80,29 @@ function backupBeforeUpgrade(conn: DatabaseSync) {
   }
 }
 
+/**
+ * Tus datos quedaron "a mitad de una mudanza" (una restauración se cortó) y todavía no se pudieron
+ * volver a poner en su lugar. Mientras tanto NO se abre ni se crea ninguna base: así nunca se usa
+ * una vacía en lugar de la real. Al cerrar y volver a abrir el programa se reintenta solo.
+ */
+export class RecoveryError extends Error {}
+
+/** Donde queda la base real mientras se restaura una copia (ver lib/backup.ts → restoreFromFile). */
+export const PREVIOUS_PATH = IN_MEMORY ? '' : `${DB_PATH}.previous`
+
+function assertNotMidRestore() {
+  if (IN_MEMORY) return
+  if (!fs.existsSync(DB_PATH) && fs.existsSync(PREVIOUS_PATH)) {
+    throw new RecoveryError('vinoh.db no está y vinoh.db.previous sí (una restauración sin terminar)')
+  }
+  // La base está, pero su -wal (cambios todavía no volcados al archivo principal) quedó del otro lado.
+  if (fs.existsSync(DB_PATH) && !fs.existsSync(PREVIOUS_PATH) && fs.existsSync(`${PREVIOUS_PATH}-wal`) && !fs.existsSync(`${DB_PATH}-wal`)) {
+    throw new RecoveryError('una parte de vinoh.db (el archivo -wal) quedó como vinoh.db.previous-wal')
+  }
+}
+
 function openDatabase(): DatabaseSync {
+  assertNotMidRestore()
   if (!IN_MEMORY) fs.mkdirSync(DATA_DIR, { recursive: true })
   const conn = new DatabaseSync(DB_PATH)
   conn.exec('PRAGMA foreign_keys = ON')
