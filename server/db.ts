@@ -40,13 +40,18 @@ function backupBeforeUpgrade(conn: DatabaseSync) {
     // por día Y por versión de origen (la versión se lee de la propia copia).
     const already = fs.readdirSync(BACKUP_DIR).some((f) => {
       if (!f.startsWith(`vinoh-antes-de-actualizar-${day}`) || !f.endsWith('.db')) return false
+      let c: DatabaseSync | null = null
       try {
-        const c = new DatabaseSync(path.join(BACKUP_DIR, f), { readOnly: true })
-        const ver = Number((c.prepare('PRAGMA user_version').get() as { user_version: number }).user_version)
-        c.close()
-        return ver === v
+        c = new DatabaseSync(path.join(BACKUP_DIR, f), { readOnly: true })
+        return Number((c.prepare('PRAGMA user_version').get() as { user_version: number }).user_version) === v
       } catch {
         return false // copia ilegible: no cuenta
+      } finally {
+        try {
+          c?.close()
+        } catch {
+          /* ya estaba cerrada */
+        }
       }
     })
     if (already) return

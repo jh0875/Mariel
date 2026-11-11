@@ -372,25 +372,48 @@ export function restoreFromBuffer(buf: Buffer, opts: { afterOpen?: () => void } 
  * Limpieza al arrancar: archivos de trabajo que quedaron de una restauración cortada y copias
  * vacías (de un intento de copia que falló).
  */
+/** No se pudo recuperar la base después de una restauración cortada: NO hay que seguir arrancando. */
+export class RecoveryError extends Error {}
+
 export function cleanupLeftovers() {
   if (IN_MEMORY) return
+  // 1) Recuperación de datos (NO es limpieza): si quedó una ".previous" es porque el programa se
+  //    cortó en el medio de una restauración. Si la base actual no existe, se recupera la anterior.
+  //    Si eso falla (archivo tomado por el antivirus, OneDrive…), se corta el arranque: seguir
+  //    crearía una base vacía y en el arranque siguiente se borraría la ".previous" con tus datos.
+  const previous = DB_PATH + '.previous'
+  if (fs.existsSync(previous) && !fs.existsSync(DB_PATH)) {
+    try {
+      recoverPrevious(previous)
+    } catch (err) {
+      throw new RecoveryError((err as Error).message)
+    }
+  }
+  // 2) Limpieza: si algo no se puede (permisos, carpeta rara), se avisa y se sigue arrancando.
   try {
     cleanupLeftoversUnsafe()
   } catch (err) {
-    // Es limpieza: si algo no se puede (permisos, carpeta rara), se avisa y se sigue arrancando.
     console.warn('[VINOH] No se pudo hacer la limpieza de archivos temporales:', (err as Error).message)
   }
 }
 
+/**
+ * Vuelve a poner la ".previous" como base. Primero sus archivos acompañantes (-wal/-shm) y al final
+ * el principal: si se corta en el medio, la ".previous" principal sigue ahí y el próximo arranque lo
+ * vuelve a intentar sin borrar nada (por eso no se usa moveDb, que primero borra el destino).
+ */
+function recoverPrevious(previous: string) {
+  for (const ext of ['-wal', '-shm']) {
+    if (fs.existsSync(previous + ext)) fs.renameSync(previous + ext, DB_PATH + ext)
+  }
+  fs.renameSync(previous, DB_PATH)
+}
+
 function cleanupLeftoversUnsafe() {
   rmDb(DB_PATH + '.restoring')
-  // Si quedó una ".previous" es porque el programa se cortó en el medio de un cambio: si la base
-  // actual no existe, la recuperamos; si existe, la anterior ya no hace falta.
+  // La ".previous" solo se borra si la base actual existe (ya se recuperó o la restauración terminó).
   const previous = DB_PATH + '.previous'
-  if (fs.existsSync(previous)) {
-    if (!fs.existsSync(DB_PATH)) moveDb(previous, DB_PATH)
-    else rmDb(previous)
-  }
+  if (fs.existsSync(previous) && fs.existsSync(DB_PATH)) rmDb(previous)
   if (!fs.existsSync(BACKUP_DIR)) return
   for (const f of fs.readdirSync(BACKUP_DIR)) {
     const full = path.join(BACKUP_DIR, f)

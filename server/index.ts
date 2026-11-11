@@ -5,7 +5,7 @@ import { exec } from 'node:child_process'
 
 // Se importan después de silenciar el aviso de node:sqlite (los import estáticos se resuelven antes).
 const { createApp } = await import('./app')
-const { autoBackup, cleanupLeftovers, startAutoBackupTimer } = await import('./lib/backup')
+const { autoBackup, cleanupLeftovers, RecoveryError, startAutoBackupTimer } = await import('./lib/backup')
 const { DB_PATH, BACKUP_DIR, UpgradeBackupError } = await import('./db')
 
 const PORT = Number(process.env.PORT || 3030)
@@ -44,7 +44,25 @@ function alreadyOpen() {
 // Si ya está abierto, no tocamos nada (ni limpieza ni copias): solo abrimos el navegador.
 if (await isVinohRunning()) alreadyOpen()
 
-cleanupLeftovers()
+try {
+  cleanupLeftovers()
+} catch (err) {
+  if (err instanceof RecoveryError) {
+    // Una restauración se cortó a la mitad y no pudimos volver a poner tus datos en su lugar.
+    // NO seguimos: si arrancáramos, el programa crearía una base vacía.
+    say()
+    say('⚠️  La última vez el programa se cerró en el medio de una restauración y hay que terminar de acomodar tus datos.')
+    say('    Intentamos hacerlo solos pero algo tiene el archivo tomado (un antivirus, OneDrive, otra ventana de VINOH!…).')
+    say(`    Motivo técnico: ${err.message}`)
+    say('    Tus datos NO se perdieron: están en el archivo')
+    say(`    ${DB_PATH}.previous`)
+    say('    Cerrá todo, esperá un minuto y volvé a abrir VINOH!: lo vamos a intentar de nuevo.')
+    say('    Si sigue sin poder, reiniciá la computadora y volvé a abrirlo.')
+    say()
+    process.exit(1)
+  }
+  throw err
+}
 
 let app: ReturnType<typeof createApp>
 try {

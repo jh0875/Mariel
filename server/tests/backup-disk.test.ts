@@ -216,6 +216,39 @@ describe('Limpieza y cupos de copias', () => {
     expect(productNames()).toEqual(['Original'])
   })
 
+  it('si no puede recuperar la base a medio cambiar, corta el arranque y no borra nada (ni crea una base vacía)', () => {
+    closeDatabase()
+    for (const ext of ['', '-wal', '-shm']) if (fs.existsSync(DB_PATH + ext)) fs.renameSync(DB_PATH + ext, DB_PATH + '.previous' + ext)
+    // Un antivirus (u OneDrive) tiene el archivo tomado: no se puede mover.
+    const busy = vi.spyOn(fs, 'renameSync').mockImplementation(() => {
+      throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+    })
+    try {
+      expect(() => backup.cleanupLeftovers()).toThrow(backup.RecoveryError)
+      expect(() => backup.cleanupLeftovers()).toThrow(backup.RecoveryError) // y lo mismo en cada intento
+    } finally {
+      busy.mockRestore()
+    }
+    expect(fs.existsSync(DB_PATH + '.previous')).toBe(true) // tus datos siguen ahí
+    expect(fs.existsSync(DB_PATH)).toBe(false) // y no se creó una base vacía en su lugar
+
+    // Cuando el archivo se libera, el próximo arranque la recupera.
+    backup.cleanupLeftovers()
+    expect(fs.existsSync(DB_PATH + '.previous')).toBe(false)
+    expect(productNames()).toEqual(['Original'])
+  })
+
+  it('si la recuperación se cortó a la mitad, el próximo arranque la termina sin borrar lo que ya movió', () => {
+    closeDatabase()
+    // Simulamos una ".previous" con su -wal, y que el -wal ya se movió pero el principal no.
+    for (const ext of ['', '-wal', '-shm']) if (fs.existsSync(DB_PATH + ext)) fs.renameSync(DB_PATH + ext, DB_PATH + '.previous' + ext)
+    fs.writeFileSync(DB_PATH + '-wal', '')
+    backup.cleanupLeftovers()
+    expect(fs.existsSync(DB_PATH + '-wal')).toBe(true) // el acompañante que ya estaba en su lugar no se borra
+    expect(fs.existsSync(DB_PATH + '.previous')).toBe(false)
+    expect(productNames()).toEqual(['Original'])
+  })
+
   it('muchas copias a mano no borran las automáticas ni la última de cada tipo', () => {
     backup.createBackup('auto')
     backup.createBackup('antes-de-borrar')
