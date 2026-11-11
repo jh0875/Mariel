@@ -105,7 +105,7 @@ export const bulkPriceInput = z.object({
   /** % de aumento (negativo = baja). */
   percent: z.number().min(-90).max(1000),
   apply_to: z.enum(['retail', 'wholesale', 'both']).default('both'),
-  product_ids: z.array(z.number().int().positive()).optional(),
+  product_ids: z.array(z.number().int().positive()).max(5000).optional(),
   winery: optText(120),
   wine_type: z.enum(WINE_TYPES).nullish(),
   /** Redondear al múltiplo (ej: 100 → $12.345 queda $12.400). 0 = sin redondeo. */
@@ -158,7 +158,7 @@ export const saleInput = z.object({
   channel: z.enum(SALE_CHANNELS).default('local'),
   price_list: z.enum(PRICE_LISTS).default('minorista'),
   payment_method: z.enum(PAYMENT_METHODS).default('efectivo'),
-  items: z.array(saleItemInput).min(1),
+  items: z.array(saleItemInput).min(1).max(500),
   discount: money.default(0),
   shipping: money.default(0),
   /** Si no viene, se calcula con el % del medio de pago configurado. */
@@ -183,7 +183,7 @@ export const purchaseInput = z.object({
   date,
   supplier_id: optId,
   invoice_number: optText(60),
-  items: z.array(purchaseItemInput).min(1),
+  items: z.array(purchaseItemInput).min(1).max(500),
   shipping: money.default(0),
   due_date: optDate,
   notes: optText(2000),
@@ -297,7 +297,8 @@ export const openBottlesInput = z.object({
         qty: z.number().int('tienen que ser botellas enteras').min(1, 'tiene que ser 1 o más').max(10_000, 'es demasiado (máx. 10.000 botellas por renglón)'),
       }),
     )
-    .min(1, 'elegí al menos un vino'),
+    .min(1, 'elegí al menos un vino')
+    .max(500),
   notes: optText(500),
 })
 export type OpenBottlesInput = z.input<typeof openBottlesInput>
@@ -338,8 +339,9 @@ export const settingsInput = z
         fee_pct: z.number().min(0).max(50),
         account_id: z.number().int().positive().nullable(),
       }),
-    ),
-    expense_categories: z.array(z.object({ name: reqText(80), nature: z.enum(EXPENSE_NATURES) })).min(1),
+    )
+    .max(20),
+    expense_categories: z.array(z.object({ name: reqText(80), nature: z.enum(EXPENSE_NATURES) })).min(1).max(200),
     usd_rate: z.number().min(0).max(1e7),
     usd_rate_date: optDate,
     pricing: z

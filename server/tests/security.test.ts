@@ -51,6 +51,10 @@ describe('Host permitido (DNS rebinding)', () => {
     expect(isLocalHost('localhost.evil.com')).toBe(false)
     expect(isLocalHost('127.0.0.1.nip.io')).toBe(false)
     expect(isLocalHost(undefined)).toBe(false)
+    // Revisión de seguridad: formas raras del encabezado Host
+    expect(isLocalHost('localhost:3990@evil.com')).toBe(false)
+    expect(isLocalHost('[::1]evil.com')).toBe(false)
+    expect(isLocalHost('127.0.0.1:99999999')).toBe(false)
   })
 
   it('rechaza con 403 y mensaje en castellano un Host de otro dominio, aunque sea una lectura', async () => {

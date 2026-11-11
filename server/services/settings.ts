@@ -2,7 +2,7 @@
 import { all, run, tx } from '../db'
 import { DEFAULT_EXPENSE_CATEGORIES, PAYMENT_METHOD_LABELS } from '../../shared/constants'
 import type { Settings } from '../../shared/types'
-import type { SettingsInput } from '../../shared/schemas'
+import { settingsInput, type SettingsInput } from '../../shared/schemas'
 
 export function defaultSettings(): Settings {
   return {
@@ -45,6 +45,7 @@ export function defaultSettings(): Settings {
 }
 
 const OBJECT_KEYS = ['business', 'pricing', 'defaults', 'onboarding'] as const
+const SETTINGS_SHAPE = settingsInput.shape as Record<string, unknown>
 
 /** Devuelve la configuración completa (valores guardados + valores por defecto para lo que falte). */
 export function getSettings(): Settings {
@@ -53,6 +54,9 @@ export function getSettings(): Settings {
     if (row.key.startsWith('_')) continue // claves internas (ej. lo que había antes de cargar el ejemplo)
     try {
       const v = JSON.parse(row.value)
+      // Si el valor guardado no tiene el formato esperado (copia editada a mano, versión vieja…),
+      // se usa el valor por defecto en vez de romper el programa.
+      if (row.key in SETTINGS_SHAPE && !settingsInput.safeParse({ [row.key]: v }).success) continue
       if ((OBJECT_KEYS as readonly string[]).includes(row.key) && v && typeof v === 'object') {
         s[row.key] = { ...(s[row.key] as object), ...v }
       } else {

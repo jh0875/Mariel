@@ -248,10 +248,60 @@ function cellValue(cell: ExcelJS.Cell): unknown {
  * `maxRows` filas con datos, corta en el momento con TooManyRowsError: un Excel gigante no congela el
  * programa ni lo tira por falta de memoria. Devuelve cada fila con su número REAL en el Excel.
  */
+/** Topes de un .xlsx subido, medidos SIN descomprimir (sobre el índice del zip). */
+export const XLSX_MAX_UNCOMPRESSED = 60 * 1024 * 1024
+export const XLSX_MAX_SHARED_STRINGS = 20 * 1024 * 1024
+
+/** Excel que no se puede leer de forma segura (comprimido "bomba", dañado o raro). */
+export class UnsafeXlsxError extends Error {}
+
+/**
+ * Un .xlsx es un zip. Un archivo de pocos MB puede esconder GB de texto comprimido y tirar el
+ * programa por falta de memoria al abrirlo. Antes de leerlo, recorremos el índice del zip (que dice
+ * cuánto pesa cada parte descomprimida) y rechazamos lo que sea desproporcionado para una planilla
+ * de vinos. No descomprime nada.
+ */
+export function assertSafeXlsx(buffer: Buffer) {
+  const bad = (msg: string) => new UnsafeXlsxError(msg)
+  const tooBig = bad('Ese Excel es demasiado grande por dentro para una lista de vinos. Guardalo de nuevo con solo la hoja de los vinos (sin imágenes ni hojas extra) y probá otra vez.')
+  // Fin del directorio central (firma 0x06054b50): está en los últimos 22 + 65535 bytes.
+  const minPos = Math.max(0, buffer.length - 22 - 65535)
+  let eocd = -1
+  for (let i = buffer.length - 22; i >= minPos; i--) {
+    if (buffer.readUInt32LE(i) === 0x06054b50) {
+      eocd = i
+      break
+    }
+  }
+  if (eocd < 0) throw bad('Ese archivo no parece un Excel (.xlsx). Guardalo como «Libro de Excel» y probá de nuevo.')
+  const entries = buffer.readUInt16LE(eocd + 10)
+  const cdOffset = buffer.readUInt32LE(eocd + 16)
+  if (entries === 0xffff || cdOffset === 0xffffffff) throw tooBig // ZIP64: no es una planilla común
+  if (entries > 10_000) throw tooBig
+  let pos = cdOffset
+  let total = 0
+  for (let n = 0; n < entries; n++) {
+    if (pos + 46 > buffer.length || buffer.readUInt32LE(pos) !== 0x02014b50) {
+      throw bad('Ese Excel está dañado. Abrilo en Excel, guardalo de nuevo y probá otra vez.')
+    }
+    const size = buffer.readUInt32LE(pos + 24)
+    const nameLen = buffer.readUInt16LE(pos + 28)
+    const extraLen = buffer.readUInt16LE(pos + 30)
+    const commentLen = buffer.readUInt16LE(pos + 32)
+    const name = buffer.toString('utf8', pos + 46, pos + 46 + nameLen)
+    if (size === 0xffffffff) throw tooBig
+    total += size
+    if (/sharedStrings\.xml$/i.test(name) && size > XLSX_MAX_SHARED_STRINGS) throw tooBig
+    if (total > XLSX_MAX_UNCOMPRESSED) throw tooBig
+    pos += 46 + nameLen + extraLen + commentLen
+  }
+}
+
 export async function readSheetRows(
   buffer: Buffer,
   opts: { headerRow?: number; maxRows?: number } = {},
 ): Promise<{ rows: Record<string, unknown>[]; rowNumbers: number[] }> {
+  assertSafeXlsx(buffer)
   const headerRow = opts.headerRow ?? 1
   const maxRows = opts.maxRows ?? Infinity
   const reader = new ExcelJS.stream.xlsx.WorkbookReader(Readable.from(buffer), {

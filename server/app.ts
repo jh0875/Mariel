@@ -17,6 +17,15 @@ export function createApp() {
   const app = express()
   app.disable('x-powered-by')
   // Antes que nada: la API solo atiende a las pantallas del programa (ver lib/guard.ts).
+  // Encabezados de seguridad: el programa no se puede meter dentro de otra página (iframe), el
+  // navegador no adivina tipos de archivo y no se manda la dirección a otros sitios.
+  app.use((_req, res, next) => {
+    res.setHeader('X-Frame-Options', 'DENY')
+    res.setHeader('Content-Security-Policy', "frame-ancestors 'none'")
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    res.setHeader('Referrer-Policy', 'no-referrer')
+    next()
+  })
   app.use('/api', localOnly())
   app.use(express.json({ limit: '10mb' }))
 

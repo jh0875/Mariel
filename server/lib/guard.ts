@@ -32,9 +32,12 @@ export function hostName(host: string): string {
   return colon >= 0 ? h.slice(0, colon) : h
 }
 
+/** Host exacto: localhost / 127.0.0.1 / [::1], con o sin puerto. Nada más (ni "localhost:3030@otro.com"). */
+const LOCAL_HOST_RE = /^(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?$/
+
 export function isLocalHost(host: string | undefined): boolean {
   if (!host) return false
-  return LOCAL_HOSTS.has(hostName(host))
+  return LOCAL_HOST_RE.test(host.trim().toLowerCase())
 }
 
 const READ_METHODS = new Set(['GET', 'HEAD'])

@@ -9,7 +9,7 @@ import express, { Router } from 'express'
 import type { ZodIssue, ZodTypeAny, z } from 'zod'
 import { all, get, run, tx, withBools } from '../db'
 import { HttpError, notFound, parseId, parsePeriod, qn, qs, validate } from '../lib/http'
-import { addSheet, excelFilename, fmtDate, newWorkbook, periodSubtitle, readSheetRows, sendWorkbook, sendWorkbookFile, TooManyRowsError, type ExcelColumn } from '../lib/excel'
+import { addSheet, excelFilename, fmtDate, newWorkbook, periodSubtitle, readSheetRows, sendWorkbook, sendWorkbookFile, TooManyRowsError, UnsafeXlsxError, type ExcelColumn } from '../lib/excel'
 import { addMovement, deleteMovement, movementOrderSql } from '../services/stock'
 import { getSettings } from '../services/settings'
 import { bulkPriceInput, costChangeInput, productInput, stockAdjustInput } from '../../shared/schemas'
@@ -804,6 +804,7 @@ router.post('/products/import', express.raw({ type: () => true, limit: '5mb' }),
     ;({ rows, rowNumbers } = await readSheetRows(body, { maxRows: IMPORT_MAX_ROWS }))
   } catch (err) {
     if (err instanceof TooManyRowsError) throw new HttpError(400, TOO_MANY_ROWS_MSG)
+    if (err instanceof UnsafeXlsxError) throw new HttpError(400, err.message)
     throw new HttpError(
       400,
       'No pudimos leer el archivo. ¿Es un Excel (.xlsx)? Si es un .xls viejo o un .csv, abrilo en Excel y usá «Guardar como» → Libro de Excel (.xlsx).',

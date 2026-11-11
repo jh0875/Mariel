@@ -20,6 +20,22 @@ export function db(): DatabaseSync {
   return _db
 }
 
+/**
+ * Si la base es de una versión anterior del programa, antes de actualizarla se guarda una copia
+ * ("antes de actualizar"): si la actualización fallara a mitad de camino, hay vuelta atrás.
+ */
+function backupBeforeUpgrade(conn: DatabaseSync) {
+  if (IN_MEMORY) return
+  const v = Number((conn.prepare('PRAGMA user_version').get() as { user_version: number }).user_version)
+  if (v < 1 || v >= MIGRATIONS.length) return
+  fs.mkdirSync(BACKUP_DIR, { recursive: true })
+  const d = new Date()
+  const p = (n: number, l = 2) => String(n).padStart(l, '0')
+  const stamp = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}-${p(d.getMilliseconds(), 3)}`
+  const file = path.join(BACKUP_DIR, `vinoh-antes-de-actualizar-${stamp}.db`)
+  conn.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`)
+}
+
 function openDatabase(): DatabaseSync {
   if (!IN_MEMORY) fs.mkdirSync(DATA_DIR, { recursive: true })
   const conn = new DatabaseSync(DB_PATH)
@@ -27,6 +43,7 @@ function openDatabase(): DatabaseSync {
   if (!IN_MEMORY) conn.exec('PRAGMA journal_mode = WAL')
   conn.exec('PRAGMA busy_timeout = 5000')
   try {
+    backupBeforeUpgrade(conn)
     migrate(conn)
   } catch (err) {
     conn.close() // que no quede el archivo tomado (en Windows no se podría reemplazar)
@@ -106,21 +123,32 @@ let txDepth = 0
  */
 export function tx<T>(fn: () => T): T {
   const conn = db()
-  const sp = `sp_${txDepth}`
-  if (txDepth === 0) conn.exec('BEGIN')
+  // La profundidad se decide al entrar y se restaura siempre al salir (finally): si un COMMIT falla
+  // (disco lleno, base ocupada…) el contador no queda desfasado y las próximas transacciones andan.
+  const depth = txDepth
+  const sp = `sp_${depth}`
+  if (depth === 0) conn.exec('BEGIN')
   else conn.exec(`SAVEPOINT ${sp}`)
-  txDepth++
+  txDepth = depth + 1
   try {
     const result = fn()
-    txDepth--
-    if (txDepth === 0) conn.exec('COMMIT')
+    if (depth === 0) conn.exec('COMMIT')
     else conn.exec(`RELEASE ${sp}`)
     return result
   } catch (err) {
-    txDepth--
-    if (txDepth === 0) conn.exec('ROLLBACK')
-    else conn.exec(`ROLLBACK TO ${sp}; RELEASE ${sp}`)
+    // Deshacer sin tapar el error original.
+    try {
+      if (depth === 0) {
+        if (conn.isTransaction) conn.exec('ROLLBACK')
+      } else {
+        conn.exec(`ROLLBACK TO ${sp}; RELEASE ${sp}`)
+      }
+    } catch {
+      /* el error que importa es el de arriba */
+    }
     throw err
+  } finally {
+    txDepth = depth
   }
 }
 

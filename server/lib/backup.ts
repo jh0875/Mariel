@@ -234,6 +234,11 @@ export function checkAndPrepareDb(file: string) {
           : 'Ese archivo no es una copia completa de VINOH! (le faltan partes de la base), así que no lo usamos. Tus datos actuales no se tocaron.',
       )
     }
+    // VINOH! no usa triggers ni vistas: si la copia trae alguno, no la hizo el programa.
+    const foreign = conn.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type IN ('trigger', 'view')").get() as { n: number }
+    if (Number(foreign.n) > 0) {
+      throw new RestoreError('Ese archivo tiene partes que VINOH! no crea (fue modificado fuera del programa), así que no lo usamos. Tus datos actuales no se tocaron.')
+    }
     const version = Number((conn.prepare('PRAGMA user_version').get() as { user_version: number }).user_version)
     if (version > SCHEMA_VERSION) {
       throw new RestoreError(
@@ -300,7 +305,7 @@ function reopenAndProbe() {
  * 2. Guarda una copia de la base actual ("antes de restaurar"), aunque esté dañada.
  * 3. Cambia los archivos y abre la nueva. Si falla, vuelve sola a la base anterior.
  */
-export function restoreFromFile(sourceFile: string) {
+export function restoreFromFile(sourceFile: string, opts: { afterOpen?: () => void } = {}) {
   if (IN_MEMORY) throw new Error('No hay base en disco')
   // Primero copiamos la copia elegida: al guardar el "antes de restaurar" se borran las copias
   // más viejas, y podría ser justo la que estamos restaurando.
@@ -328,6 +333,9 @@ export function restoreFromFile(sourceFile: string) {
     moveDb(DB_PATH, previous)
     moveDb(staging, DB_PATH)
     reopenAndProbe()
+    // Lo que el programa necesita hacer con la base nueva (ej. asegurar cuentas y medios de pago):
+    // si falla, también se vuelve a la base anterior.
+    opts.afterOpen?.()
   } catch (err) {
     // Algo falló con la base nueva: volvemos a dejar la de antes.
     try {
@@ -349,12 +357,12 @@ export function restoreFromFile(sourceFile: string) {
 }
 
 /** Igual que restoreFromFile pero desde un archivo subido (Buffer). */
-export function restoreFromBuffer(buf: Buffer) {
+export function restoreFromBuffer(buf: Buffer, opts: { afterOpen?: () => void } = {}) {
   fs.mkdirSync(BACKUP_DIR, { recursive: true })
   const tmp = path.join(BACKUP_DIR, `upload-${Date.now()}.tmp`)
   fs.writeFileSync(tmp, buf)
   try {
-    restoreFromFile(tmp)
+    restoreFromFile(tmp, opts)
   } finally {
     rmDb(tmp)
   }

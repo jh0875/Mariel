@@ -241,3 +241,36 @@ describe('Limpieza y cupos de copias', () => {
     clearInterval(timer)
   })
 })
+
+describe('Revisión de seguridad: copias modificadas a mano', () => {
+  /** Copia de `good` modificada con SQL (como alguien que la editó fuera del programa). */
+  function tamperedCopy(sql: string): string {
+    const dest = path.join(DIR, `tampered-${Date.now()}.db`)
+    fs.copyFileSync(good, dest)
+    const conn = new DatabaseSync(dest)
+    conn.exec(sql)
+    conn.close()
+    return dest
+  }
+
+  it('una copia con la configuración en un formato roto se restaura igual y el programa sigue andando', async () => {
+    const file = tamperedCopy(`UPDATE settings SET value = '"x"' WHERE key = 'payment_methods';
+      INSERT INTO settings (key, value) VALUES ('payment_methods', '"x"') ON CONFLICT(key) DO UPDATE SET value = excluded.value;
+      INSERT INTO products (name, price_retail) VALUES ('MARCA-COPIA', 1);`)
+    const r = await upload(fs.readFileSync(file))
+    expect(r.status).toBe(200)
+    expect(productNames()).toContain('MARCA-COPIA')
+    const s = await call('GET', '/settings')
+    expect(Array.isArray(s.body.payment_methods)).toBe(true)
+    expect((await call('GET', '/dashboard')).status).toBe(200)
+  })
+
+  it('una copia con triggers (no los crea VINOH!) se rechaza sin tocar los datos', async () => {
+    run("INSERT INTO products (name, price_retail) VALUES ('Dato actual', 1)")
+    const file = tamperedCopy(`CREATE TRIGGER t AFTER INSERT ON sales BEGIN DELETE FROM products; END;`)
+    const r = await upload(fs.readFileSync(file))
+    expect(r.status).toBe(400)
+    expect(String(r.body.error)).toMatch(/modificado fuera del programa/)
+    expect(productNames()).toContain('Dato actual')
+  })
+})

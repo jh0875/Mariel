@@ -150,7 +150,6 @@ router.get('/settings/category-usage', (_req, res) => {
 /** Borra todo y carga los datos de ejemplo (antes guarda una copia de seguridad). */
 router.post('/demo/load', async (_req, res) => {
   if (!IN_MEMORY) {
-    await freeBackupSecond()
     try {
       createBackup('antes-de-ejemplo')
     } catch (err) {
@@ -168,20 +167,22 @@ router.post('/demo/load', async (_req, res) => {
 router.post('/data/reset', async (req, res) => {
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as { restart_onboarding?: unknown }
   if (!IN_MEMORY) {
-    await freeBackupSecond()
     try {
       createBackup('antes-de-borrar')
     } catch (err) {
       throw backupError(err, 'No se pudo hacer la copia de seguridad previa, así que no borramos nada. Revisá que haya espacio libre en el disco.')
     }
   }
-  const wasDemo = getSettings().onboarding.demo_loaded
-  wipeAllData()
-  ensureBaseData()
-  // Si lo que se borra es el ejemplo, también se van sus datos del negocio inventados (dirección,
-  // teléfono, mail, dueña) y su dólar: vuelven los que había antes.
-  if (wasDemo) forgetDemoSettings()
-  if (body.restart_onboarding === true) updateSettings({ onboarding: { completed: false, demo_loaded: false } })
+  // Todo junto en una transacción: si algo se corta en el medio, no queda a medio borrar.
+  tx(() => {
+    const wasDemo = getSettings().onboarding.demo_loaded
+    wipeAllData()
+    ensureBaseData()
+    // Si lo que se borra es el ejemplo, también se van sus datos del negocio inventados (dirección,
+    // teléfono, mail, dueña) y su dólar: vuelven los que había antes.
+    if (wasDemo) forgetDemoSettings()
+    if (body.restart_onboarding === true) updateSettings({ onboarding: { completed: false, demo_loaded: false } })
+  })
   res.json({ ok: true })
 })
 
@@ -194,23 +195,6 @@ function requireDisk() {
   if (IN_MEMORY) throw badRequest(NO_DISK_MSG)
 }
 
-/**
- * lib/backup.ts nombra las copias con precisión de segundos ("vinoh-manual-2026-01-31-10-00-00.db"):
- * dos copias del mismo tipo en el mismo segundo chocan ("output file already exists"). Antes de hacer
- * una copia (o restaurar, que también hace una), si ya hay una de este segundo esperamos al siguiente.
- */
-async function freeBackupSecond() {
-  if (IN_MEMORY) return
-  const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19)
-  let taken = false
-  try {
-    taken = fs.readdirSync(BACKUP_DIR).some((f) => f.includes(stamp))
-  } catch {
-    taken = false
-  }
-  if (taken) await new Promise((r) => setTimeout(r, 1000 - (Date.now() % 1000) + 25))
-}
-
 const BACKUP_KIND_LABELS: Record<string, string> = {
   auto: 'Automática del día',
   manual: 'Hecha a mano',
@@ -218,6 +202,7 @@ const BACKUP_KIND_LABELS: Record<string, string> = {
   'antes-de-ejemplo': 'Antes de cargar datos de ejemplo',
   'antes-de-demo': 'Antes de cargar datos de ejemplo',
   'antes-de-borrar': 'Antes de borrar todo',
+  'antes-de-actualizar': 'Antes de actualizar el programa',
 }
 
 export interface BackupRow extends BackupInfo {
@@ -264,7 +249,6 @@ router.get('/backups', (_req, res) => {
 /** Hace una copia ahora. */
 router.post('/backups', async (_req, res) => {
   requireDisk()
-  await freeBackupSecond()
   let file: string
   try {
     file = path.basename(createBackup('manual'))
@@ -292,14 +276,12 @@ router.get('/backups/:file/download', (req, res, next) => {
 router.post('/backups/:file/restore', async (req, res) => {
   requireDisk()
   const full = mustBackup(String(req.params.file))
-  await freeBackupSecond()
   try {
     // restoreFromFile copia la elegida a un archivo de trabajo antes de hacer la copia "antes de
     // restaurar" (que puede borrar las más viejas), así que se puede pasar el archivo directo.
-    restoreFromFile(full)
-    ensureBaseData()
+    restoreFromFile(full, { afterOpen: ensureBaseData })
   } catch (err) {
-    throw backupError(err, 'No se pudo restaurar esa copia. Tus datos no se tocaron; probá de nuevo o con otra copia.')
+    throw backupError(err, 'No se pudo restaurar esa copia. Probá de nuevo o con otra copia; si notás algo raro, volvé a la copia «antes de restaurar».')
   }
   res.json({ ok: true, restored: path.basename(full) })
 })
@@ -314,12 +296,10 @@ router.post('/backups/restore-upload', express.raw({ type: () => true, limit: '2
   if (buf.length < 100 || !buf.subarray(0, SQLITE_MAGIC.length).equals(SQLITE_MAGIC)) {
     throw badRequest('Ese archivo no es una copia de seguridad de VINOH!. Tiene que ser un archivo que termine en .db (por ejemplo, vinoh-manual-2026-01-31-….db).')
   }
-  await freeBackupSecond()
   try {
-    restoreFromBuffer(buf)
-    ensureBaseData()
+    restoreFromBuffer(buf, { afterOpen: ensureBaseData })
   } catch (err) {
-    throw backupError(err, 'No se pudo restaurar ese archivo. Tus datos no se tocaron; probá de nuevo o con otra copia.')
+    throw backupError(err, 'No se pudo restaurar ese archivo. Probá de nuevo o con otra copia; si notás algo raro, volvé a la copia «antes de restaurar».')
   }
   res.json({ ok: true })
 })
