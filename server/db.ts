@@ -36,21 +36,39 @@ function backupBeforeUpgrade(conn: DatabaseSync) {
   const day = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
   try {
     fs.mkdirSync(BACKUP_DIR, { recursive: true })
-    // Una por día alcanza: si la actualización falla y se reintenta, no se llena la carpeta de copias iguales.
-    if (fs.readdirSync(BACKUP_DIR).some((f) => f.startsWith(`vinoh-antes-de-actualizar-${day}`) && f.endsWith('.db'))) return
+    // Si la actualización falla y se reintenta el mismo día, no se repite la copia: alcanza con una
+    // por día Y por versión de origen (la versión se lee de la propia copia).
+    const already = fs.readdirSync(BACKUP_DIR).some((f) => {
+      if (!f.startsWith(`vinoh-antes-de-actualizar-${day}`) || !f.endsWith('.db')) return false
+      try {
+        const c = new DatabaseSync(path.join(BACKUP_DIR, f), { readOnly: true })
+        const ver = Number((c.prepare('PRAGMA user_version').get() as { user_version: number }).user_version)
+        c.close()
+        return ver === v
+      } catch {
+        return false // copia ilegible: no cuenta
+      }
+    })
+    if (already) return
   } catch (err) {
     throw new UpgradeBackupError((err as Error).message)
   }
   const stamp = `${day}-${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}-${p(d.getMilliseconds(), 3)}`
   const file = path.join(BACKUP_DIR, `vinoh-antes-de-actualizar-${stamp}.db`)
+  // Se escribe a un .tmp y se renombra al terminar: si se corta en el medio, nunca queda un .db a
+  // medias que parezca "la copia de hoy" (cleanupLeftovers borra los .tmp que hayan quedado).
+  const tmp = `${file}.tmp`
   try {
-    conn.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`)
+    conn.exec(`VACUUM INTO '${tmp.replace(/'/g, "''")}'`)
+    fs.renameSync(tmp, file)
   } catch (err) {
     for (const ext of ['', '-wal', '-shm', '-journal']) {
-      try {
-        fs.unlinkSync(file + ext)
-      } catch {
-        /* no estaba */
+      for (const f of [tmp, file]) {
+        try {
+          fs.unlinkSync(f + ext)
+        } catch {
+          /* no estaba */
+        }
       }
     }
     throw new UpgradeBackupError((err as Error).message)

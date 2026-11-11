@@ -374,6 +374,15 @@ export function restoreFromBuffer(buf: Buffer, opts: { afterOpen?: () => void } 
  */
 export function cleanupLeftovers() {
   if (IN_MEMORY) return
+  try {
+    cleanupLeftoversUnsafe()
+  } catch (err) {
+    // Es limpieza: si algo no se puede (permisos, carpeta rara), se avisa y se sigue arrancando.
+    console.warn('[VINOH] No se pudo hacer la limpieza de archivos temporales:', (err as Error).message)
+  }
+}
+
+function cleanupLeftoversUnsafe() {
   rmDb(DB_PATH + '.restoring')
   // Si quedó una ".previous" es porque el programa se cortó en el medio de un cambio: si la base
   // actual no existe, la recuperamos; si existe, la anterior ya no hace falta.
@@ -385,7 +394,12 @@ export function cleanupLeftovers() {
   if (!fs.existsSync(BACKUP_DIR)) return
   for (const f of fs.readdirSync(BACKUP_DIR)) {
     const full = path.join(BACKUP_DIR, f)
-    if (/^(upload-|restaurando-).*\.tmp(-wal|-shm|-journal)?$/.test(f) || /\.probe-\d+-\d+(-wal|-shm|-journal)?$/.test(f)) rm(full)
+    if (
+      /^(upload-|restaurando-).*\.tmp(-wal|-shm|-journal)?$/.test(f) ||
+      /\.probe-\d+-\d+(-wal|-shm|-journal)?$/.test(f) ||
+      /\.db\.tmp(-wal|-shm|-journal)?$/.test(f) // copia "antes de actualizar" cortada a la mitad
+    )
+      rm(full)
     else if (f.endsWith('.db') && safeSize(full) === 0) rmDb(full)
   }
 }

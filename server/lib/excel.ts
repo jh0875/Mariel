@@ -249,7 +249,7 @@ function cellValue(cell: ExcelJS.Cell): unknown {
  * `maxRows` filas con datos, corta en el momento con TooManyRowsError: un Excel gigante no congela el
  * programa ni lo tira por falta de memoria. Devuelve cada fila con su número REAL en el Excel.
  */
-/** Topes de un .xlsx subido, medidos SIN descomprimir (sobre el índice del zip). */
+/** Topes de un .xlsx subido, medidos sobre lo realmente descomprimido (ver safeXlsx). */
 export const XLSX_MAX_UNCOMPRESSED = 60 * 1024 * 1024
 export const XLSX_MAX_SHARED_STRINGS = 20 * 1024 * 1024
 
