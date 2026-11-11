@@ -274,3 +274,20 @@ describe('Revisión de seguridad: copias modificadas a mano', () => {
     expect(productNames()).toContain('Dato actual')
   })
 })
+
+describe('Revisión de seguridad: lo que corre después de restaurar tiene vuelta atrás', () => {
+  it('si afterOpen falla, se vuelve a la base anterior sin perder datos', async () => {
+    run("INSERT INTO products (name, price_retail) VALUES ('Antes de restaurar', 1)")
+    const before = productNames()
+    expect(() =>
+      backup.restoreFromFile(good, {
+        afterOpen: () => {
+          throw new Error('falla simulada')
+        },
+      }),
+    ).toThrow(/volvimos a dejar tus datos como estaban/)
+    expect(productNames()).toEqual(before)
+    expect(fs.existsSync(DB_PATH + '.previous')).toBe(false)
+    expect((await call('GET', '/dashboard')).status).toBe(200)
+  })
+})

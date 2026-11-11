@@ -19,7 +19,6 @@ import type { RequestHandler } from 'express'
 export const WRITE_HEADER = 'x-vinoh'
 export const WRITE_HEADER_VALUE = '1'
 
-const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
 
 /** Nombre del host sin el puerto ("localhost:3030" → "localhost", "[::1]:3030" → "[::1]"). */
 export function hostName(host: string): string {

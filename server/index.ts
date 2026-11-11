@@ -6,7 +6,7 @@ import { exec } from 'node:child_process'
 // Se importan después de silenciar el aviso de node:sqlite (los import estáticos se resuelven antes).
 const { createApp } = await import('./app')
 const { autoBackup, cleanupLeftovers, startAutoBackupTimer } = await import('./lib/backup')
-const { DB_PATH, BACKUP_DIR } = await import('./db')
+const { DB_PATH, BACKUP_DIR, UpgradeBackupError } = await import('./db')
 
 const PORT = Number(process.env.PORT || 3030)
 const HOST = '127.0.0.1'
@@ -50,6 +50,16 @@ let app: ReturnType<typeof createApp>
 try {
   app = createApp()
 } catch (err) {
+  if (err instanceof UpgradeBackupError) {
+    // La base está bien: lo que falló es la copia previa a actualizarla (disco lleno, sin permiso).
+    say()
+    say('⚠️  Antes de actualizar tus datos a esta versión del programa queríamos guardar una copia, y no se pudo.')
+    say(`    Motivo técnico: ${err.message}`)
+    say('    Tus datos están bien y no se tocaron. Liberá espacio en el disco (o revisá que la carpeta')
+    say(`    ${BACKUP_DIR} se pueda escribir) y volvé a abrir VINOH!.`)
+    say()
+    process.exit(1)
+  }
   // La base no abre (dañada, o de una versión que no entendemos). En vez de un error técnico,
   // explicamos cómo volver a una copia.
   say()

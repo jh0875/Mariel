@@ -24,16 +24,37 @@ export function db(): DatabaseSync {
  * Si la base es de una versión anterior del programa, antes de actualizarla se guarda una copia
  * ("antes de actualizar"): si la actualización fallara a mitad de camino, hay vuelta atrás.
  */
+/** No se pudo guardar la copia previa a la actualización: los datos están bien, falta lugar o permiso. */
+export class UpgradeBackupError extends Error {}
+
 function backupBeforeUpgrade(conn: DatabaseSync) {
   if (IN_MEMORY) return
   const v = Number((conn.prepare('PRAGMA user_version').get() as { user_version: number }).user_version)
   if (v < 1 || v >= MIGRATIONS.length) return
-  fs.mkdirSync(BACKUP_DIR, { recursive: true })
   const d = new Date()
   const p = (n: number, l = 2) => String(n).padStart(l, '0')
-  const stamp = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}-${p(d.getMilliseconds(), 3)}`
+  const day = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+  try {
+    fs.mkdirSync(BACKUP_DIR, { recursive: true })
+    // Una por día alcanza: si la actualización falla y se reintenta, no se llena la carpeta de copias iguales.
+    if (fs.readdirSync(BACKUP_DIR).some((f) => f.startsWith(`vinoh-antes-de-actualizar-${day}`) && f.endsWith('.db'))) return
+  } catch (err) {
+    throw new UpgradeBackupError((err as Error).message)
+  }
+  const stamp = `${day}-${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}-${p(d.getMilliseconds(), 3)}`
   const file = path.join(BACKUP_DIR, `vinoh-antes-de-actualizar-${stamp}.db`)
-  conn.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`)
+  try {
+    conn.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`)
+  } catch (err) {
+    for (const ext of ['', '-wal', '-shm', '-journal']) {
+      try {
+        fs.unlinkSync(file + ext)
+      } catch {
+        /* no estaba */
+      }
+    }
+    throw new UpgradeBackupError((err as Error).message)
+  }
 }
 
 function openDatabase(): DatabaseSync {
@@ -117,6 +138,23 @@ export function scalar<T = number>(sql: string, params?: Params): T {
 }
 
 let txDepth = 0
+
+/**
+ * Deshace la transacción (o el savepoint) sin tapar el error original. Ojo: conn.isTransaction
+ * existe recién desde Node 22.16 (el programa acepta 22.13), así que el ROLLBACK se intenta SIEMPRE
+ * salvo que la propiedad diga explícitamente que no hay transacción; si no había, el error se ignora.
+ */
+export function undoTx(conn: { exec(sql: string): void; isTransaction?: boolean }, depth: number, sp: string) {
+  try {
+    if (depth === 0) {
+      if (conn.isTransaction !== false) conn.exec('ROLLBACK')
+    } else {
+      conn.exec(`ROLLBACK TO ${sp}; RELEASE ${sp}`)
+    }
+  } catch {
+    /* el error que importa es el de la transacción */
+  }
+}
 /**
  * Ejecuta fn dentro de una transacción: o se guarda todo, o nada.
  * Se puede anidar (usa SAVEPOINT).
@@ -136,16 +174,7 @@ export function tx<T>(fn: () => T): T {
     else conn.exec(`RELEASE ${sp}`)
     return result
   } catch (err) {
-    // Deshacer sin tapar el error original.
-    try {
-      if (depth === 0) {
-        if (conn.isTransaction) conn.exec('ROLLBACK')
-      } else {
-        conn.exec(`ROLLBACK TO ${sp}; RELEASE ${sp}`)
-      }
-    } catch {
-      /* el error que importa es el de arriba */
-    }
+    undoTx(conn, depth, sp)
     throw err
   } finally {
     txDepth = depth

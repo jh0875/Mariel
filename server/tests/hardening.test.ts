@@ -2,7 +2,8 @@
 // formato roto, Excel "bomba" y encabezados de seguridad.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import ExcelJS from 'exceljs'
-import { db, resetInMemoryDatabase, run, scalar, tx } from '../db'
+import { deflateRawSync } from 'node:zlib'
+import { db, resetInMemoryDatabase, run, scalar, tx, undoTx } from '../db'
 import { getSettings } from '../services/settings'
 import { assertSafeXlsx, UnsafeXlsxError, XLSX_MAX_UNCOMPRESSED } from '../lib/excel'
 import { startTestServer, type TestServer } from './helpers'
@@ -22,6 +23,33 @@ describe('tx() después de un COMMIT que falla', () => {
     tx(() => tx(() => run("INSERT INTO clients (name) VALUES ('Anidada')")))
     expect(scalar<number>('SELECT COUNT(*) FROM clients')).toBe(2)
     expect(scalar<number>('SELECT COUNT(*) FROM sale_items')).toBe(0)
+  })
+
+  it('en Node sin conn.isTransaction (22.13–22.15) igual se hace el ROLLBACK', () => {
+    const calls: string[] = []
+    // Conexión de mentira como la de Node 22.13: no tiene la propiedad isTransaction.
+    const oldNode = { exec: (sql: string) => void calls.push(sql) }
+    undoTx(oldNode, 0, 'sp_0')
+    expect(calls).toEqual(['ROLLBACK'])
+    // Con la propiedad en false (no hay transacción), no se intenta.
+    const newNodeIdle = { exec: (sql: string) => void calls.push(sql), isTransaction: false }
+    undoTx(newNodeIdle, 0, 'sp_0')
+    expect(calls).toEqual(['ROLLBACK'])
+    // Un error al deshacer no tapa nada (se ignora).
+    expect(() => undoTx({ exec: () => { throw new Error('no transaction') } }, 0, 'sp_0')).not.toThrow()
+  })
+
+  it('un error común dentro de tx() deshace lo escrito y la siguiente funciona', () => {
+    resetInMemoryDatabase()
+    expect(() =>
+      tx(() => {
+        run("INSERT INTO clients (name) VALUES ('No tiene que quedar')")
+        throw new Error('validación')
+      }),
+    ).toThrow('validación')
+    expect(scalar<number>('SELECT COUNT(*) FROM clients')).toBe(0)
+    tx(() => run("INSERT INTO clients (name) VALUES ('Sigue andando')"))
+    expect(scalar<number>('SELECT COUNT(*) FROM clients')).toBe(1)
   })
 })
 
@@ -62,6 +90,33 @@ describe('Excel "bomba"', () => {
     expect(() => assertSafeXlsx(fakeZip('xl/worksheets/sheet1.xml', XLSX_MAX_UNCOMPRESSED + 1))).toThrow(UnsafeXlsxError)
     expect(() => assertSafeXlsx(Buffer.from('esto no es un zip'))).toThrow(UnsafeXlsxError)
   })
+  it('rechaza un .xlsx que MIENTE el tamaño (dice 1 KB y descomprimido son 25 MB)', () => {
+    const name = Buffer.from('xl/sharedStrings.xml')
+    const compressed = deflateRawSync(Buffer.alloc(25 * 1024 * 1024, 0x61))
+    const local = Buffer.alloc(30)
+    local.writeUInt32LE(0x04034b50, 0)
+    local.writeUInt16LE(8, 8)
+    local.writeUInt32LE(compressed.length, 18)
+    local.writeUInt32LE(1024, 22)
+    local.writeUInt16LE(name.length, 26)
+    const cd = Buffer.alloc(46)
+    cd.writeUInt32LE(0x02014b50, 0)
+    cd.writeUInt16LE(8, 10)
+    cd.writeUInt32LE(compressed.length, 20)
+    cd.writeUInt32LE(1024, 24) // miente
+    cd.writeUInt16LE(name.length, 28)
+    const cdOffset = local.length + name.length + compressed.length
+    const eocd = Buffer.alloc(22)
+    eocd.writeUInt32LE(0x06054b50, 0)
+    eocd.writeUInt16LE(1, 8)
+    eocd.writeUInt16LE(1, 10)
+    eocd.writeUInt32LE(cd.length + name.length, 12)
+    eocd.writeUInt32LE(cdOffset, 16)
+    const bomb = Buffer.concat([local, name, compressed, cd, name, eocd])
+    expect(bomb.length).toBeLessThan(200 * 1024)
+    expect(() => assertSafeXlsx(bomb)).toThrow(/demasiado grande/)
+  })
+
   it('acepta un Excel normal', async () => {
     const wb = new ExcelJS.Workbook()
     wb.addWorksheet('Vinos').addRow(['Nombre', 'Precio minorista']).commit?.()

@@ -56,7 +56,12 @@ export function getSettings(): Settings {
       const v = JSON.parse(row.value)
       // Si el valor guardado no tiene el formato esperado (copia editada a mano, versión vieja…),
       // se usa el valor por defecto en vez de romper el programa.
-      if (row.key in SETTINGS_SHAPE && !settingsInput.safeParse({ [row.key]: v }).success) continue
+      // Ojo: achicar un límite de settingsInput en una versión futura equivale a perder esa
+      // configuración guardada: hace falta una migración.
+      if (row.key in SETTINGS_SHAPE && !settingsInput.safeParse({ [row.key]: v }).success) {
+        console.warn(`[VINOH] Configuración «${row.key}» con formato inválido: se usa el valor por defecto.`)
+        continue
+      }
       if ((OBJECT_KEYS as readonly string[]).includes(row.key) && v && typeof v === 'object') {
         s[row.key] = { ...(s[row.key] as object), ...v }
       } else {
