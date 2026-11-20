@@ -13,7 +13,7 @@ import { SectionCard, bytes, dateTime, timeAgo } from './parts'
 import type { BackupRow, BackupsResponse, SystemInfo } from './types'
 
 /** Ruta de carpeta con botón "Copiar" (para encontrarla en el explorador de archivos). */
-function PathBox({ label, value }: { label: string; value: string }) {
+export function PathBox({ label, value }: { label: string; value: string }) {
   const toast = useToast()
   const copy = async () => {
     try {

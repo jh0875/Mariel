@@ -6,12 +6,18 @@ import { exec } from 'node:child_process'
 // Se importan después de silenciar el aviso de node:sqlite (los import estáticos se resuelven antes).
 const { createApp } = await import('./app')
 const { autoBackup, cleanupLeftovers, startAutoBackupTimer } = await import('./lib/backup')
-const { DB_PATH, BACKUP_DIR, PREVIOUS_PATH, RecoveryError, UpgradeBackupError } = await import('./db')
+const { DB_PATH, BACKUP_DIR, PREVIOUS_PATH, RecoveryError, UpgradeBackupError, closeDatabase } = await import('./db')
+const { refreshAutostartIfStale } = await import('./lib/autostart')
+const { onShutdownRequest } = await import('./lib/lifecycle')
 
 const PORT = Number(process.env.PORT || 3030)
 const HOST = '127.0.0.1'
 const URL = `http://localhost:${PORT}`
 const say = (msg = '') => console.log(msg ? `  ${msg}` : '')
+/** Arrancó solo al prender la compu (sin ventana): ver lib/autostart.ts. */
+const AUTOSTART = process.env.VINOH_AUTOSTART === '1'
+/** Código de salida "ya estaba abierto": el lanzador de Windows lo usa para no decir «VINOH! se cerró». */
+const ALREADY_RUNNING_EXIT = 10
 
 function openBrowser(url: string) {
   if (process.env.VINOH_OPEN_BROWSER !== '1') return
@@ -35,10 +41,10 @@ async function isVinohRunning(): Promise<boolean> {
 function alreadyOpen() {
   say()
   say(`🍷  VINOH! ya estaba abierto. Te lo abro en el navegador: ${URL}`)
-  say('    (Esta ventana se puede cerrar: el programa sigue andando en la otra.)')
+  say('    (Esta ventana se puede cerrar: el programa sigue andando en segundo plano o en otra ventana.)')
   say()
   openBrowser(URL)
-  process.exit(0)
+  process.exit(ALREADY_RUNNING_EXIT)
 }
 
 // Si ya está abierto, no tocamos nada (ni limpieza ni copias): solo abrimos el navegador.
@@ -105,13 +111,34 @@ startAutoBackupTimer() // si queda abierto varios días, igual hace la copia dia
 
 const server = app.listen(PORT, HOST)
 
+// «Cerrar VINOH!» desde Configuración: deja de atender, cierra la base (queda todo guardado) y sale.
+onShutdownRequest(() => {
+  say()
+  say('👋  VINOH! se cerró desde la pantalla. Tus datos quedaron guardados.')
+  server.close()
+  try {
+    closeDatabase()
+  } finally {
+    process.exit(0)
+  }
+})
+
 server.once('listening', () => {
   say()
-  say('🍷  VINOH! Finanzas está andando')
+  say(AUTOSTART ? `🍷  VINOH! Finanzas arrancó solo (${new Date().toLocaleString('es-AR')})` : '🍷  VINOH! Finanzas está andando')
   say(`👉  Abrí ${URL} en tu navegador`)
   say(`💾  Tus datos se guardan en: ${DB_PATH}`)
-  say('✋  Para cerrar el programa, cerrá esta ventana (o Ctrl + C).')
+  say(AUTOSTART ? '✋  Para cerrarlo: Configuración → «Cerrar VINOH!».' : '✋  Para cerrar el programa, cerrá esta ventana (o Ctrl + C).')
   say()
+  try {
+    const note = refreshAutostartIfStale()
+    if (note) {
+      say(`ℹ️   ${note}`)
+      say()
+    }
+  } catch (err) {
+    say(`ℹ️   No pudimos revisar el arranque automático (${(err as Error).message}).`)
+  }
   openBrowser(URL)
 })
 

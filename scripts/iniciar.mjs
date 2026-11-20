@@ -10,13 +10,38 @@ import { fileURLToPath } from 'node:url'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 process.chdir(root)
 const isWin = process.platform === 'win32'
-const say = (msg = '') => console.log(`  ${msg}`)
 const PORT = Number(process.env.PORT || 3030)
 const URL = `http://localhost:${PORT}`
+/** Código de salida "ya estaba abierto" (el lanzador de Windows lo usa para no decir «VINOH! se cerró»). */
+const ALREADY_RUNNING_EXIT = 10
 
-console.log('')
+// Arranque automático (al prender la compu, ver server/lib/autostart.ts): no hay ventana, así que todo
+// lo que se mostraría queda anotado en data/arranque-automatico.log (se pisa en cada arranque). Si no
+// se puede escribir ahí, va a la salida normal (en Mac la guarda el sistema en ~/Library/Logs).
+const AUTOSTART = process.env.VINOH_AUTOSTART === '1'
+let logFd = null
+if (AUTOSTART) {
+  try {
+    const envDir = process.env.VINOH_DATA_DIR
+    const dataDir = envDir && envDir !== ':memory:' ? path.resolve(envDir) : path.join(root, 'data')
+    fs.mkdirSync(dataDir, { recursive: true })
+    logFd = fs.openSync(path.join(dataDir, 'arranque-automatico.log'), 'w')
+  } catch {
+    logFd = null
+  }
+}
+/** Cómo ven los programas que lanzamos la salida: la ventana, o el archivo del arranque automático. */
+const childStdio = logFd === null ? 'inherit' : ['ignore', logFd, logFd]
+const say = (msg = '') => {
+  const line = `  ${msg}\n`
+  if (logFd !== null) fs.writeSync(logFd, line)
+  else process.stdout.write(line)
+}
+
+say('')
 say('🍷  VINOH! Finanzas')
 say('──────────────────────────────')
+if (AUTOSTART) say(`Arranque automático al iniciar sesión: ${new Date().toLocaleString('es-AR')}`)
 
 // 1) Versión de Node
 const [major, minor] = process.versions.node.split('.').map(Number)
@@ -42,16 +67,17 @@ async function vinohRunning() {
   }
 }
 if (await vinohRunning()) {
-  say(`🍷  VINOH! ya estaba abierto. Te lo abro en el navegador: ${URL}`)
-  say('    (Esta ventana se puede cerrar: el programa sigue andando en la otra.)')
-  if (process.env.VINOH_OPEN_BROWSER !== '0') openBrowser(URL)
-  process.exit(0)
+  const openIt = process.env.VINOH_OPEN_BROWSER !== '0'
+  say(openIt ? `🍷  VINOH! ya estaba abierto. Te lo abro en el navegador: ${URL}` : `🍷  VINOH! ya estaba abierto: ${URL}`)
+  say('    (Esta ventana se puede cerrar: el programa sigue andando en segundo plano o en otra ventana.)')
+  if (openIt) openBrowser(URL)
+  process.exit(ALREADY_RUNNING_EXIT)
 }
 
 /** Corre un comando mostrando su salida. Devuelve true si terminó bien. */
 function run(cmd, args, label) {
   if (label) say(label)
-  const r = spawnSync(cmd, args, { stdio: 'inherit', shell: isWin })
+  const r = spawnSync(cmd, args, { stdio: childStdio, shell: isWin })
   return r.status === 0
 }
 
@@ -198,7 +224,7 @@ say(openIt ? '🚀  Abriendo VINOH! en tu navegador…' : '🚀  Arrancando VINO
 const tsxCli = path.join(nodeModules, 'tsx', 'dist', 'cli.mjs')
 const env = { ...process.env, VINOH_OPEN_BROWSER: openIt ? '1' : '0' }
 const child = fs.existsSync(tsxCli)
-  ? spawn(process.execPath, [tsxCli, 'server/index.ts'], { stdio: 'inherit', env })
-  : spawn(isWin ? 'npx.cmd' : 'npx', ['tsx', 'server/index.ts'], { stdio: 'inherit', shell: isWin, env })
+  ? spawn(process.execPath, [tsxCli, 'server/index.ts'], { stdio: childStdio, env })
+  : spawn(isWin ? 'npx.cmd' : 'npx', ['tsx', 'server/index.ts'], { stdio: childStdio, shell: isWin, env })
 child.on('exit', (code) => process.exit(code ?? 0))
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => child.kill(sig))

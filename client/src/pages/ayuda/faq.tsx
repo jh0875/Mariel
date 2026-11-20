@@ -290,6 +290,33 @@ export const FAQ: FaqItem[] = [
     ),
   },
   {
+    id: 'faq-arranque',
+    q: '¿Puede abrirse solo cuando prendo la compu?',
+    keywords: 'arranque automático inicio prender encender iniciar sesión siempre abierto segundo plano',
+    a: (
+      <>
+        Sí. Andá a <L to="/configuracion#arranque">Configuración → Arranque automático</L> y prendé el interruptor. Desde la próxima vez que prendas la compu, VINOH! arranca solo, sin ventana
+        negra, y queda andando. Si tildás <b>«Y que además se abra en el navegador»</b>, aparece solo en pantalla, listo para usar.
+        <Why>
+          Con VINOH! siempre andando, la copia de seguridad diaria se hace sola y nadie tiene que acordarse de abrirlo para cargar una venta. Usa el mecanismo normal de tu sistema para «abrir algo al
+          iniciar sesión»: no hace falta ser administrador y se desactiva con el mismo interruptor.
+        </Why>
+      </>
+    ),
+  },
+  {
+    id: 'faq-cerrar',
+    q: '¿Cómo cierro VINOH! si arranca solo (no hay ventana)?',
+    keywords: 'cerrar apagar salir terminar pendrive actualizar ventana negra',
+    a: (
+      <>
+        En <L to="/configuracion#arranque">Configuración → Arranque automático</L> tocá <b>«Cerrar VINOH!»</b>. El programa se apaga y tus datos quedan guardados. Para volver a abrirlo, doble clic en
+        el archivo <b>INICIAR</b> (o reiniciá la compu, si tenés activado el arranque automático).
+        <Why>Cerrarlo sirve, por ejemplo, para copiar la carpeta de VINOH! a un pendrive o para actualizar el programa sin que esté usando los archivos.</Why>
+      </>
+    ),
+  },
+  {
     id: 'faq-calculadora',
     q: '¿Cómo uso la calculadora de precios?',
     keywords: 'precio margen markup calcular cuánto cobrar punto de equilibrio',

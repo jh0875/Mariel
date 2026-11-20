@@ -1,7 +1,7 @@
 // Configuración: los datos del negocio y todo lo que hace que los números sean "los tuyos"
 // (comisiones, categorías, márgenes, dólar), más copias de seguridad y acciones sobre todos los datos.
 // Cada sección se guarda por separado (PUT /settings solo con sus claves).
-import { Boxes, CreditCard, Database, DatabaseBackup, DollarSign, Landmark, Percent, Store, Tags } from 'lucide-react'
+import { Boxes, CreditCard, Database, DatabaseBackup, DollarSign, Landmark, Percent, Power, Store, Tags } from 'lucide-react'
 import type { BackupRow } from './types'
 import { api } from '@/lib/api'
 import { bytes, SectionIndex, useDirtyRegistry, useHashScroll, type IndexItem } from './parts'
@@ -10,6 +10,7 @@ import { useLeaveGuard } from '@/lib/leaveGuard'
 import { Button, ErrorState, ExportButton, HelpBox, Loading, PageHeader } from '@/components/ui'
 import { AccountsSection, BusinessSection, CategoriesSection, PaymentMethodsSection, PricingSection, StockDefaultsSection, UsdSection } from './sections'
 import { BackupsSection, DataSection } from './data'
+import { AutostartSection } from './arranque'
 
 const INDEX: IndexItem[] = [
   { id: 'negocio', label: 'Tu negocio', icon: Store },
@@ -19,6 +20,7 @@ const INDEX: IndexItem[] = [
   { id: 'precios', label: 'Precios y márgenes', icon: Percent },
   { id: 'dolar', label: 'Dólar', icon: DollarSign },
   { id: 'stock', label: 'Stock', icon: Boxes },
+  { id: 'arranque', label: 'Arranque automático', icon: Power },
   { id: 'backups', label: 'Copias de seguridad', icon: DatabaseBackup },
   { id: 'datos', label: 'Tus datos', icon: Database },
 ]
@@ -89,6 +91,7 @@ export default function ConfiguracionPage() {
               <PricingSection settings={s} onDirty={onDirty} />
               <UsdSection settings={s} onDirty={onDirty} />
               <StockDefaultsSection settings={s} onDirty={onDirty} />
+              <AutostartSection />
               <BackupsSection />
               <DataSection />
             </>

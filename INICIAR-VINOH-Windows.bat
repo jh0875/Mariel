@@ -14,6 +14,11 @@ if errorlevel 1 (
   exit /b 1
 )
 node scripts\iniciar.mjs
+rem 10 = VINOH! ya estaba abierto (por ejemplo, arranco solo al prender la compu): no se cerro nada.
+if "%errorlevel%"=="10" (
+  timeout /t 5 /nobreak >nul
+  exit /b 0
+)
 echo.
 echo   VINOH! se cerro. Podes cerrar esta ventana.
 pause

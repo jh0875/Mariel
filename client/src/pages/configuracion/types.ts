@@ -51,3 +51,19 @@ export interface CategoryUsage {
   categories: (CategoryUsageRow & { nature: ExpenseNature })[]
   others: CategoryUsageRow[]
 }
+
+/** GET/PUT /system/autostart (ver server/lib/autostart.ts). */
+export interface AutostartStatus {
+  supported: boolean
+  reason: string | null
+  enabled: boolean
+  open_browser: boolean
+  /** Activado, pero abre VINOH! desde otra carpeta o con una configuración vieja. */
+  outdated: boolean
+  target_dir: string | null
+  current_dir: string
+  method: string
+  file: string | null
+  warning: string | null
+  log_file: string | null
+}

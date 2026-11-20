@@ -1,0 +1,254 @@
+// Arranque automático al prender la compu (lib/autostart.ts) y «Cerrar VINOH!» (lib/lifecycle.ts).
+// Nunca se toca el inicio real de la computadora: VINOH_AUTOSTART_DIR apunta a una carpeta temporal y
+// VINOH_AUTOSTART_PLATFORM elige qué sistema simular.
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { PROJECT_ROOT } from '../db'
+import { _formats, autostartStatus, refreshAutostartIfStale, setAutostart } from '../lib/autostart'
+import { onShutdownRequest } from '../lib/lifecycle'
+import { startTestServer, type TestServer } from './helpers'
+
+let t: TestServer
+let dir = ''
+const SCRIPT = path.join(PROJECT_ROOT, 'scripts', 'iniciar.mjs')
+
+function simulate(platform: 'win32' | 'darwin' | 'linux' | 'aix', opts: { vbs?: boolean } = {}) {
+  process.env.VINOH_AUTOSTART_PLATFORM = platform
+  process.env.VINOH_AUTOSTART_DIR = dir
+  if (opts.vbs === false) process.env.VINOH_AUTOSTART_VBS = '0'
+  else delete process.env.VINOH_AUTOSTART_VBS
+}
+const files = () => (fs.existsSync(dir) ? fs.readdirSync(dir).sort() : [])
+
+beforeEach(async () => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vinoh-autostart-'))
+  t = await startTestServer()
+})
+afterEach(async () => {
+  delete process.env.VINOH_AUTOSTART_PLATFORM
+  delete process.env.VINOH_AUTOSTART_DIR
+  delete process.env.VINOH_AUTOSTART_VBS
+  onShutdownRequest(null)
+  await t.close()
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+describe('Sin carpeta de prueba (modo de prueba en memoria)', () => {
+  it('no se puede activar y no escribe nada en la compu', async () => {
+    const r = await t.get('/system/autostart')
+    expect(r.status).toBe(200)
+    expect(r.body.supported).toBe(false)
+    expect(r.body.reason).toMatch(/modo de prueba/)
+    const put = await t.put('/system/autostart', { enabled: true })
+    expect(put.status).toBe(409)
+    expect(put.body.error).toMatch(/modo de prueba/)
+  })
+
+  it('en un sistema que no conoce, explica que no está disponible', async () => {
+    simulate('aix')
+    const r = await t.get('/system/autostart')
+    expect(r.body.supported).toBe(false)
+    expect(r.body.reason).toMatch(/no está disponible/)
+  })
+})
+
+describe('Linux (~/.config/autostart)', () => {
+  it('activa, cambia "abrir el navegador", detecta otra carpeta y desactiva', async () => {
+    simulate('linux')
+    expect((await t.get('/system/autostart')).body).toMatchObject({ supported: true, enabled: false, open_browser: true })
+
+    const on = await t.put('/system/autostart', { enabled: true, open_browser: true })
+    expect(on.status).toBe(200)
+    expect(on.body).toMatchObject({ enabled: true, open_browser: true, outdated: false, target_dir: PROJECT_ROOT, current_dir: PROJECT_ROOT })
+    expect(files()).toEqual(['vinoh-finanzas.desktop'])
+    const content = fs.readFileSync(path.join(dir, 'vinoh-finanzas.desktop'), 'utf8')
+    expect(content).toMatch(/^\[Desktop Entry\]/)
+    expect(content).toContain('"VINOH_AUTOSTART=1" "VINOH_OPEN_BROWSER=1"')
+    expect(content).toContain(`Path=${PROJECT_ROOT}`)
+    expect(_formats.parseDesktop(content)).toEqual({ dir: PROJECT_ROOT, node: expect.any(String) })
+
+    const quiet = await t.put('/system/autostart', { enabled: true, open_browser: false })
+    expect(quiet.body).toMatchObject({ enabled: true, open_browser: false, outdated: false })
+    expect(fs.readFileSync(path.join(dir, 'vinoh-finanzas.desktop'), 'utf8')).toContain('"VINOH_OPEN_BROWSER=0"')
+
+    // Alguien movió la carpeta de VINOH!: el archivo apunta a otra.
+    fs.writeFileSync(path.join(dir, 'vinoh-finanzas.desktop'), content.replace(`Path=${PROJECT_ROOT}`, 'Path=/otra/carpeta'))
+    expect((await t.get('/system/autostart')).body).toMatchObject({ enabled: true, outdated: true, target_dir: '/otra/carpeta' })
+
+    const off = await t.put('/system/autostart', { enabled: false })
+    expect(off.body).toMatchObject({ enabled: false })
+    expect(files()).toEqual([])
+    // Desactivar dos veces no es un error.
+    expect((await t.put('/system/autostart', { enabled: false })).status).toBe(200)
+  })
+
+  it('si el archivo se borra a mano, la pantalla muestra "desactivado"', async () => {
+    simulate('linux')
+    await t.put('/system/autostart', { enabled: true })
+    fs.rmSync(path.join(dir, 'vinoh-finanzas.desktop'))
+    expect((await t.get('/system/autostart')).body.enabled).toBe(false)
+  })
+})
+
+describe('Windows (carpeta Inicio)', () => {
+  it('escribe un .vbs en UTF-16 (sirve con carpetas con tildes) que arranca sin ventana', async () => {
+    simulate('win32')
+    const on = await t.put('/system/autostart', { enabled: true, open_browser: true })
+    expect(on.body).toMatchObject({ enabled: true, outdated: false })
+    expect(files()).toEqual(['VINOH Finanzas.vbs'])
+    const raw = fs.readFileSync(path.join(dir, 'VINOH Finanzas.vbs'))
+    expect([raw[0], raw[1]]).toEqual([0xff, 0xfe]) // BOM de UTF-16 LE
+    const content = raw.subarray(2).toString('utf16le')
+    expect(content).toContain(`sh.CurrentDirectory = "${PROJECT_ROOT}"`)
+    expect(content).toContain(`sh.Run """${process.execPath}"" ""${SCRIPT}""", 0, False`) // 0 = sin ventana
+    expect(content).toContain('env("VINOH_OPEN_BROWSER") = "1"')
+    expect(content.split('\r\n').length).toBeGreaterThan(5) // fin de línea de Windows
+  })
+
+  it('sin VBScript usa un .cmd minimizado (y borra el .vbs); desactivar borra los dos', async () => {
+    simulate('win32')
+    await t.put('/system/autostart', { enabled: true })
+    simulate('win32', { vbs: false })
+    const r = await t.put('/system/autostart', { enabled: true, open_browser: false })
+    expect(r.body).toMatchObject({ enabled: true, open_browser: false, outdated: false })
+    expect(r.body.warning).toMatch(/minimizada/)
+    expect(files()).toEqual(['VINOH Finanzas.cmd'])
+    const content = fs.readFileSync(path.join(dir, 'VINOH Finanzas.cmd'), 'utf8')
+    expect(content).toMatch(/^@echo off\r\nchcp 65001 >nul\r\n/)
+    expect(content).toContain('set "VINOH_OPEN_BROWSER=0"')
+    expect(content).toContain(`start "VINOH! Finanzas" /min "${process.execPath}" "${SCRIPT}"`)
+    await t.put('/system/autostart', { enabled: false })
+    expect(files()).toEqual([])
+  })
+})
+
+describe('Mac (LaunchAgent)', () => {
+  it('escribe un plist válido que arranca al iniciar sesión', async () => {
+    simulate('darwin')
+    const on = await t.put('/system/autostart', { enabled: true })
+    expect(on.body).toMatchObject({ enabled: true, outdated: false, target_dir: PROJECT_ROOT })
+    expect(files()).toEqual(['ar.vinoh.finanzas.plist'])
+    const content = fs.readFileSync(path.join(dir, 'ar.vinoh.finanzas.plist'), 'utf8')
+    expect(content).toContain('<key>RunAtLoad</key>\n\t<true/>')
+    expect(content).toContain(`<string>${SCRIPT}</string>`)
+    expect(content).not.toMatch(/<!--[^>]*--[^>]*-->/) // un comentario XML no puede tener "--" adentro
+    expect(content).toContain('<key>VINOH_AUTOSTART</key>\n\t\t<string>1</string>')
+  })
+})
+
+describe('Rutas raras: lo que se escribe se vuelve a leer igual', () => {
+  const env: [string, string][] = [
+    ['VINOH_AUTOSTART', '1'],
+    ['VINOH_OPEN_BROWSER', '0'],
+  ]
+  const weird = '/home/María José/Mis cosas & "vinos" $HOME 100% `x` \\ ñ/Mariel'
+  const winWeird = 'C:\\Users\\María José\\Mis cosas & 100% (vinos) ñ\\Mariel'
+  const node = '/opt/node con espacio/bin/node'
+
+  it('Linux (.desktop): espacios, comillas, $, %, `, barras y tildes', () => {
+    const c = _formats.linuxDesktop(node, `${weird}/scripts/iniciar.mjs`, weird, env)
+    expect(_formats.parseDesktop(c)).toEqual({ dir: weird, node })
+    // % se escribe %% (si no, el escritorio lo toma como un código de campo) y $ va escapado.
+    const exec = /^Exec=(.*)$/m.exec(c)![1]
+    expect(exec).toContain('100%%')
+    expect(exec).toContain('\\\\$HOME')
+  })
+
+  it('Mac (.plist): & < > y comillas', () => {
+    const c = _formats.macPlist(node, `${weird}/scripts/iniciar.mjs`, weird, env)
+    expect(_formats.parsePlist(c)).toEqual({ dir: weird, node })
+    expect(c).toContain('Mis cosas &amp; &quot;vinos&quot;')
+  })
+
+  it('Windows (.vbs y .cmd): espacios, &, %, paréntesis y tildes', () => {
+    const vbs = _formats.windowsVbs('C:\\Program Files\\nodejs\\node.exe', `${winWeird}\\scripts\\iniciar.mjs`, winWeird, env)
+    expect(_formats.parseVbs(vbs)).toEqual({ dir: winWeird, node: 'C:\\Program Files\\nodejs\\node.exe' })
+    const cmd = _formats.windowsCmd('C:\\Program Files\\nodejs\\node.exe', `${winWeird}\\scripts\\iniciar.mjs`, winWeird, env)
+    expect(_formats.parseCmd(cmd)).toEqual({ dir: winWeird, node: 'C:\\Program Files\\nodejs\\node.exe' })
+    expect(cmd).toContain('100%% (vinos)') // en un .cmd, % se escribe %%
+  })
+})
+
+describe('Al abrir VINOH!: corregir solo lo que es seguro', () => {
+  it('si es de esta carpeta pero su Node ya no existe (se actualizó), lo corrige solo', () => {
+    simulate('linux')
+    setAutostart(true, false)
+    const file = path.join(dir, 'vinoh-finanzas.desktop')
+    const content = fs.readFileSync(file, 'utf8')
+    const { node } = _formats.parseDesktop(content)
+    fs.writeFileSync(file, content.replace(`"${node}"`, '"/no/existe/node-viejo"'))
+    expect(autostartStatus().outdated).toBe(true)
+    expect(refreshAutostartIfStale()).toMatch(/lo actualizamos/)
+    expect(autostartStatus()).toMatchObject({ enabled: true, outdated: false, open_browser: false })
+  })
+
+  it('si es de OTRA carpeta, no lo toca: solo avisa', () => {
+    simulate('linux')
+    setAutostart(true, true)
+    const file = path.join(dir, 'vinoh-finanzas.desktop')
+    const other = fs.readFileSync(file, 'utf8').replace(`Path=${PROJECT_ROOT}`, 'Path=/otra/carpeta')
+    fs.writeFileSync(file, other)
+    expect(refreshAutostartIfStale()).toMatch(/otra carpeta \(\/otra\/carpeta\)/)
+    expect(fs.readFileSync(file, 'utf8')).toBe(other)
+  })
+
+  it('si está al día o desactivado, no dice nada', () => {
+    simulate('linux')
+    expect(refreshAutostartIfStale()).toBeNull()
+    setAutostart(true, true)
+    expect(refreshAutostartIfStale()).toBeNull()
+  })
+})
+
+describe('Validación y seguridad de la API', () => {
+  it('solo las pantallas del programa pueden cambiarlo (sin X-VINOH: 403)', async () => {
+    simulate('linux')
+    const r = await t.raw('/system/autostart', { method: 'PUT', headers: { 'X-VINOH': '0', 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: true }) })
+    expect(r.status).toBe(403)
+    expect(files()).toEqual([])
+  })
+
+  it('rechaza pedidos mal armados con un mensaje claro', async () => {
+    simulate('linux')
+    for (const body of [{}, { enabled: 'si' }, { enabled: true, extra: 1 }, { enabled: true, open_browser: 'no' }]) {
+      const r = await t.put('/system/autostart', body)
+      expect(r.status, JSON.stringify(body)).toBe(400)
+      expect(typeof r.body.error).toBe('string')
+    }
+    expect(files()).toEqual([])
+  })
+})
+
+describe('Cerrar VINOH! desde la pantalla', () => {
+  it('sin nadie que sepa apagarlo (pruebas), dice que no se puede', async () => {
+    expect((await t.get('/system/shutdown')).body).toEqual({ available: false })
+    const r = await t.post('/system/shutdown')
+    expect(r.status).toBe(409)
+  })
+
+  it('responde primero y después apaga', async () => {
+    let calls = 0
+    onShutdownRequest(() => {
+      calls++
+    })
+    expect((await t.get('/system/shutdown')).body).toEqual({ available: true })
+    const r = await t.post('/system/shutdown')
+    expect(r.status).toBe(200)
+    expect(r.body).toEqual({ ok: true })
+    for (let i = 0; i < 50 && calls === 0; i++) await new Promise((res) => setTimeout(res, 20))
+    expect(calls).toBe(1)
+  })
+
+  it('sin X-VINOH no se puede apagar', async () => {
+    let calls = 0
+    onShutdownRequest(() => {
+      calls++
+    })
+    const r = await t.raw('/system/shutdown', { method: 'POST', headers: { 'X-VINOH': '0' } })
+    expect(r.status).toBe(403)
+    await new Promise((res) => setTimeout(res, 300))
+    expect(calls).toBe(0)
+  })
+})

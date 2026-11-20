@@ -21,6 +21,20 @@ Funciona **solo en tu computadora** (no está en internet): tus datos no salen d
 >
 > 💡 Podés agregar `http://localhost:3030` a favoritos del navegador, pero el programa tiene que estar abierto (paso 2) para que funcione.
 
+## 🔁 Que se abra solo al prender la compu
+
+Si VINOH! va a estar en una compu que se usa para el negocio, lo más cómodo es que **arranque solo**:
+
+1. Abrilo una vez con doble clic (como arriba).
+2. Andá a **Configuración → Arranque automático** y prendé el interruptor. Si querés, tildá **«Y que además se abra en el navegador»**.
+3. Listo: cada vez que prendan la compu (al iniciar sesión), VINOH! arranca solo, **sin ventana negra**, y queda andando todo el día. La copia de seguridad diaria se hace sola.
+
+- **Para usarlo:** entrá a `http://localhost:3030` (guardalo en favoritos) o hacé doble clic en INICIAR: si ya está andando, no se abre dos veces, solo te lo muestra.
+- **Para cerrarlo** (por ejemplo, para copiar la carpeta a un pendrive o actualizar el programa): **Configuración → Arranque automático → «Cerrar VINOH!»**. Tus datos quedan guardados.
+- **Para que no arranque más:** apagá el mismo interruptor.
+- **Si un día no arranca:** abrilo con doble clic en INICIAR (ahí se ve qué pasa). Lo que pasó en el último arranque automático queda anotado en `data/arranque-automatico.log`.
+- **Cómo lo hace (para quien sepa de sistemas):** en Windows deja un `VINOH Finanzas.vbs` en tu carpeta Inicio (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup`); en Mac, `~/Library/LaunchAgents/ar.vinoh.finanzas.plist`; en Linux, `~/.config/autostart/vinoh-finanzas.desktop`. No hace falta ser administrador. Si movés la carpeta de VINOH!, la pantalla te avisa para actualizarlo.
+
 ## 🗺️ Qué hay adentro
 
 | Sección | Para qué sirve |
