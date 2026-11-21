@@ -290,6 +290,30 @@ export const FAQ: FaqItem[] = [
     ),
   },
   {
+    id: 'faq-datos-danados',
+    q: '¿Qué hago si aparece un aviso rojo que dice que los datos están dañados?',
+    keywords: 'dañada dañados error base de datos no abre roto corte de luz recuperar restaurar copia aviso rojo',
+    a: (
+      <>
+        Tranqui: tus copias de seguridad están a salvo y el arreglo se hace desde la pantalla.
+        <Steps>
+          <li>
+            Tocá <b>«Ir a Copias de seguridad»</b> en el aviso (o andá a <L to="/configuracion#backups">Configuración → Copias de seguridad</L>).
+          </li>
+          <li>
+            Tocá <b>«Restaurar»</b> en la copia más nueva (la de arriba) y confirmá.
+          </li>
+        </Steps>
+        Todo vuelve a como estaba cuando se hizo esa copia; lo que hayas cargado después hay que cargarlo de nuevo. Los datos dañados no se tiran: quedan guardados como «Antes de restaurar otra
+        copia».
+        <Why>
+          No hace falta mover archivos a mano (es fácil equivocarse y mezclar un archivo viejo con uno nuevo). Y restaurar tiene vuelta atrás: si se corta la luz justo en el medio, al volver a abrir
+          VINOH! deja todo como estaba.
+        </Why>
+      </>
+    ),
+  },
+  {
     id: 'faq-arranque',
     q: '¿Puede abrirse solo cuando prendo la compu?',
     keywords: 'arranque automático inicio prender encender iniciar sesión siempre abierto segundo plano',

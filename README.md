@@ -63,6 +63,8 @@ En todas las pantallas vas a ver un **💡 "¿Para qué sirve esta pantalla?"** 
 - Desde **Configuración → Copias de seguridad** podés hacer una copia en el momento, descargarla o volver a una copia anterior.
 - Recomendación: una vez por semana descargá una copia y guardala en un pendrive o en tu nube (Google Drive, Dropbox…).
 - Antes de restaurar, el programa revisa que la copia esté sana (si está dañada o es de una versión más nueva, no la usa y tus datos no se tocan).
+- **Restaurar tiene vuelta atrás aunque se corte la luz en el medio:** tus datos de antes no se borran hasta que la copia quedó abierta y probada. Si algo falla (o se apaga la compu justo ahí), al volver a abrir VINOH! deja todo como estaba, solo.
+- **Si un día los datos se dañan** (un corte de luz con el disco fallando, por ejemplo), VINOH! abre igual y te avisa arriba de todo, en rojo. Tocá **«Ir a Copias de seguridad»** y después **«Restaurar»** en la copia más nueva: no hace falta mover archivos a mano, y lo dañado queda guardado aparte por las dudas.
 - Para pasar el sistema a otra computadora: **primero cerrá VINOH!** (la ventanita negra, así se guarda todo en `vinoh.db`) y copiá la carpeta completa (incluida `data/`). La primera vez que lo abras en la otra computadora, VINOH! se da cuenta de que viene de otra máquina y reinstala lo necesario para esa (hace falta internet esa vez). Otra opción: instalalo de nuevo, descargá una copia en la computadora vieja (**Configuración → Copias de seguridad → Descargar**) y en la nueva usá **«Restaurar desde un archivo»**.
 - Desde **Configuración → Datos** podés descargar **todo en un Excel**.
 

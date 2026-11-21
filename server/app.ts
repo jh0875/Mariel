@@ -10,9 +10,16 @@ import { ensureBaseData } from './services/setup'
 
 export const CLIENT_DIST = path.join(PROJECT_ROOT, 'client', 'dist')
 
-export function createApp() {
-  db()
-  ensureBaseData()
+/**
+ * `skipDatabase`: arma la aplicación sin abrir la base. Lo usa server/index.ts cuando los datos
+ * están dañados: el programa abre igual para que se pueda volver a una copia desde Configuración →
+ * Copias de seguridad (esas rutas no necesitan la base; las demás responden "la base está dañada").
+ */
+export function createApp(opts: { skipDatabase?: boolean } = {}) {
+  if (!opts.skipDatabase) {
+    db()
+    ensureBaseData()
+  }
 
   const app = express()
   app.disable('x-powered-by')

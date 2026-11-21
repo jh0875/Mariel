@@ -3,7 +3,7 @@
 // Cada sección se guarda por separado (PUT /settings solo con sus claves).
 import { Boxes, CreditCard, Database, DatabaseBackup, DollarSign, Landmark, Percent, Power, Store, Tags } from 'lucide-react'
 import type { BackupRow } from './types'
-import { api } from '@/lib/api'
+import { api, isDataTrouble } from '@/lib/api'
 import { bytes, SectionIndex, useDirtyRegistry, useHashScroll, type IndexItem } from './parts'
 import { useApiMutation, useSettings } from '@/lib/queries'
 import { useLeaveGuard } from '@/lib/leaveGuard'
@@ -36,10 +36,13 @@ export default function ConfiguracionPage() {
     confirmText: 'Salir sin guardar',
     cancelText: 'Quedarme y guardar',
   })
-  useHashScroll(!!settings.data)
+  useHashScroll(!!settings.data || !!settings.error)
   const backup = useApiMutation(() => api.post<BackupRow>('/backups'), { success: (b) => `Listo, copia guardada (${bytes(b.size)}). La ves en «Copias de seguridad».` })
 
   const s = settings.data
+  // Si los datos no se pueden leer, solo quedan las secciones que no dependen de ellos (y el índice las refleja).
+  const limited = !settings.isLoading && (!!settings.error || !s)
+  const index = limited ? ['backups', 'arranque'].map((id) => INDEX.find((i) => i.id === id)!) : INDEX
   return (
     <>
       <PageHeader
@@ -76,12 +79,23 @@ export default function ConfiguracionPage() {
       </HelpBox>
 
       <div className="mt-6 xl:grid xl:grid-cols-[210px_minmax(0,1fr)] xl:gap-8">
-        <SectionIndex items={INDEX.map((i) => ({ ...i, dirty: dirty[i.id] }))} />
+        <SectionIndex items={index.map((i) => ({ ...i, dirty: dirty[i.id] }))} />
         <div className="min-w-0 space-y-6">
           {settings.isLoading ? (
             <Loading label="Cargando la configuración…" />
           ) : settings.error || !s ? (
-            <ErrorState error={settings.error ?? 'No pudimos leer la configuración.'} onRetry={() => settings.refetch()} />
+            <>
+              <ErrorState error={settings.error ?? 'No pudimos leer la configuración.'} onRetry={() => settings.refetch()} />
+              {/* Las copias y el arranque no dependen de los datos: siguen a mano justo cuando más se necesitan. */}
+              {isDataTrouble(settings.error) && (
+                <p className="text-[14.5px] text-ink-soft">
+                  <b className="text-ink">Qué hacer:</b> acá abajo están tus copias de seguridad. Tocá <b className="text-ink">«Restaurar»</b> en la más nueva (la de arriba) para volver a como
+                  estaba todo en ese momento. Antes de cambiar nada, el programa guarda aparte los datos de ahora, por las dudas.
+                </p>
+              )}
+              <BackupsSection />
+              <AutostartSection />
+            </>
           ) : (
             <>
               <BusinessSection settings={s} onDirty={onDirty} />

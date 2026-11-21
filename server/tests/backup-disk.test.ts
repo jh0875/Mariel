@@ -104,7 +104,21 @@ describe('Restaurar una copia sana', () => {
     // Sin archivos de trabajo colgados.
     expect(fs.existsSync(DB_PATH + '.restoring')).toBe(false)
     expect(fs.existsSync(DB_PATH + '.previous')).toBe(false)
+    expect(fs.existsSync(DB_PATH + '.restore.json')).toBe(false)
     expect(fs.readdirSync(BACKUP_DIR).filter((f) => f.includes('.tmp'))).toEqual([])
+  })
+
+  it('mientras no está confirmada, el diario y la base anterior siguen en el disco; al confirmar se van', () => {
+    let during: { journal: unknown; previous: boolean } | null = null
+    backup.restoreFromFile(good, {
+      afterOpen: () => {
+        during = { journal: JSON.parse(fs.readFileSync(DB_PATH + '.restore.json', 'utf8')).had_wal, previous: fs.existsSync(DB_PATH + '.previous') }
+      },
+    })
+    expect(during).toEqual({ journal: false, previous: true })
+    expect(fs.existsSync(DB_PATH + '.restore.json')).toBe(false)
+    expect(fs.existsSync(DB_PATH + '.previous')).toBe(false)
+    expect(productNames()).toEqual(['Original'])
   })
 
   it('también desde un archivo subido', async () => {
@@ -193,6 +207,41 @@ describe('Con la base actual dañada', () => {
     expect(backups().some((f) => f.startsWith('vinoh-antes-de-restaurar-'))).toBe(true)
     expect((await call('GET', '/dashboard')).status).toBe(200)
   })
+
+  it('si el archivo ni siquiera es una base, el programa igual se puede armar (sin abrirla) para volver a una copia', async () => {
+    closeDatabase()
+    for (const ext of ['-wal', '-shm']) fs.rmSync(DB_PATH + ext, { force: true })
+    fs.writeFileSync(DB_PATH, Buffer.alloc(8192, 9))
+    // Así arranca server/index.ts: el arranque normal falla con un error "de base dañada"…
+    let startError: unknown = null
+    try {
+      createApp()
+    } catch (err) {
+      startError = err
+    }
+    expect(backup.isCorruptError(startError)).toBe(true)
+    // …y entonces arma la aplicación sin abrir la base.
+    const app2 = createApp({ skipDatabase: true })
+    const server2: Server = await new Promise((resolve) => {
+      const s = app2.listen(0, '127.0.0.1', () => resolve(s))
+    })
+    const base2 = `http://127.0.0.1:${(server2.address() as AddressInfo).port}/api`
+    try {
+      // Las pantallas reciben un error en castellano, con un código para mostrar el aviso.
+      const settings = await fetch(`${base2}/settings`)
+      expect(settings.status).toBe(500)
+      expect(await settings.json()).toMatchObject({ code: 'db_damaged', error: expect.stringMatching(/Copias de seguridad/) })
+      // Las copias se listan sin abrir la base, y restaurar funciona.
+      const list = (await (await fetch(`${base2}/backups`)).json()) as { backups: { file: string }[] }
+      expect(list.backups.map((b) => b.file)).toContain(path.basename(good))
+      const r = await fetch(`${base2}/backups/${path.basename(good)}/restore`, { method: 'POST', headers: { 'X-VINOH': '1' } })
+      expect(r.status).toBe(200)
+      expect((await fetch(`${base2}/settings`)).status).toBe(200)
+      expect(productNames()).toEqual(['Original'])
+    } finally {
+      await new Promise<void>((r) => server2.close(() => r()))
+    }
+  })
 })
 
 describe('Limpieza y cupos de copias', () => {
@@ -226,6 +275,7 @@ describe('Limpieza y cupos de copias', () => {
     try {
       expect(() => backup.cleanupLeftovers()).toThrow(backup.RecoveryError)
       expect(() => backup.cleanupLeftovers()).toThrow(backup.RecoveryError) // y lo mismo en cada intento
+      expect(() => dbMod.db()).toThrow(backup.RecoveryError) // tampoco abre (ni crea) la base
     } finally {
       busy.mockRestore()
     }
@@ -234,17 +284,6 @@ describe('Limpieza y cupos de copias', () => {
 
     // Cuando el archivo se libera, el próximo arranque la recupera.
     backup.cleanupLeftovers()
-    expect(fs.existsSync(DB_PATH + '.previous')).toBe(false)
-    expect(productNames()).toEqual(['Original'])
-  })
-
-  it('si la recuperación se cortó a la mitad, el próximo arranque la termina sin borrar lo que ya movió', () => {
-    closeDatabase()
-    // Simulamos una ".previous" con su -wal, y que el -wal ya se movió pero el principal no.
-    for (const ext of ['', '-wal', '-shm']) if (fs.existsSync(DB_PATH + ext)) fs.renameSync(DB_PATH + ext, DB_PATH + '.previous' + ext)
-    fs.writeFileSync(DB_PATH + '-wal', '')
-    backup.cleanupLeftovers()
-    expect(fs.existsSync(DB_PATH + '-wal')).toBe(true) // el acompañante que ya estaba en su lugar no se borra
     expect(fs.existsSync(DB_PATH + '.previous')).toBe(false)
     expect(productNames()).toEqual(['Original'])
   })
@@ -308,6 +347,31 @@ describe('Revisión de seguridad: copias modificadas a mano', () => {
   })
 })
 
+const PREV = DB_PATH + '.previous'
+const JOURNAL = DB_PATH + '.restore.json'
+const fail = () => {
+  throw new Error('falla simulada')
+}
+const busyError = () => Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+
+/** Hace fallar fs.renameSync solo cuando se mueve `from` (como un antivirus que lo tiene tomado). */
+function lockRename(from: string) {
+  const real = fs.renameSync.bind(fs)
+  return vi.spyOn(fs, 'renameSync').mockImplementation((a, b) => {
+    if (String(a) === from) throw busyError()
+    return real(a, b)
+  })
+}
+
+/** Hace fallar el borrado de un archivo (lo tiene tomado otro programa). */
+function lockUnlink(file: string) {
+  const real = fs.unlinkSync.bind(fs)
+  return vi.spyOn(fs, 'unlinkSync').mockImplementation((p) => {
+    if (String(p) === file) throw busyError()
+    return real(p)
+  })
+}
+
 describe('Revisión de seguridad: lo que corre después de restaurar tiene vuelta atrás', () => {
   it('si afterOpen falla, se vuelve a la base anterior sin perder datos', async () => {
     run("INSERT INTO products (name, price_retail) VALUES ('Antes de restaurar', 1)")
@@ -321,47 +385,45 @@ describe('Revisión de seguridad: lo que corre después de restaurar tiene vuelt
     ).toThrow(/volvimos a dejar tus datos como estaban/)
     expect(productNames()).toEqual(before)
     expect(fs.existsSync(DB_PATH + '.previous')).toBe(false)
+    expect(fs.existsSync(JOURNAL)).toBe(false)
     expect((await call('GET', '/dashboard')).status).toBe(200)
   })
 
-  /** Hace fallar fs.renameSync solo cuando se mueve `from` (como un antivirus que lo tiene tomado). */
-  function lockRename(from: string) {
-    const real = fs.renameSync.bind(fs)
-    return vi.spyOn(fs, 'renameSync').mockImplementation((a, b) => {
-      if (String(a) === from) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
-      return real(a, b)
-    })
-  }
-  const PREV = DB_PATH + '.previous'
-
-  it('si la vuelta atrás no puede mover el archivo, no se crea una base vacía y al reabrir se recupera', async () => {
+  it('si la vuelta atrás no puede volver a poner la base real, el programa NO usa la copia nueva: espera y después vuelve a los datos reales', async () => {
     run("INSERT INTO products (name, price_retail) VALUES ('Antes de restaurar', 1)")
     const before = productNames()
     const lock = lockRename(PREV)
     try {
-      expect(() =>
-        backup.restoreFromFile(good, {
-          afterOpen: () => {
-            throw new Error('falla simulada')
-          },
-        }),
-      ).toThrow(/Tus datos están a salvo: cerrá VINOH! y volvé a abrirlo/)
+      expect(() => backup.restoreFromFile(good, { afterOpen: fail })).toThrow(/Tus datos están a salvo/)
+      // La copia nueva quedó en vinoh.db y la real en ".previous": el diario dice cuál es cuál.
+      expect(fs.existsSync(DB_PATH)).toBe(true)
+      expect(fs.existsSync(PREV)).toBe(true)
+      expect(fs.existsSync(JOURNAL)).toBe(true)
+      // La copia nueva no se abre "por las dudas": ni directo, ni por la API, ni al reabrir el programa.
+      expect(() => dbMod.db()).toThrow(backup.RecoveryError)
+      const r = await call('GET', '/dashboard')
+      expect(r.status).toBe(503)
+      expect(r.body.code).toBe('restore_pending')
+      expect(r.body.error).toMatch(/Tus datos están a salvo/)
+      expect(() => backup.cleanupLeftovers()).toThrow(backup.RecoveryError)
+      // Tampoco se empieza otra restauración encima, ni se hacen copias de una base que no es la real.
+      const n = backups().length
+      expect(() => backup.restoreFromFile(good)).toThrow(backup.RecoveryError)
+      const again = await call('POST', `/backups/${path.basename(good)}/restore`)
+      expect(again.status).toBe(503)
+      expect(again.body.error).toMatch(/Tus datos están a salvo/)
+      expect((await call('POST', '/backups')).status).toBe(503)
+      expect(backups().length).toBe(n)
+      expect(fs.existsSync(DB_PATH + '.restoring')).toBe(false)
+      expect(fs.existsSync(PREV)).toBe(true)
     } finally {
       lock.mockRestore()
     }
-    // La base real quedó a salvo en ".previous"…
-    expect(fs.existsSync(PREV)).toBe(true)
-    expect(fs.existsSync(DB_PATH)).toBe(false)
-    // …y el programa NO crea una vacía en su lugar: ni al abrir la base ni desde la API.
-    expect(() => dbMod.db()).toThrow(backup.RecoveryError)
-    const r = await call('GET', '/dashboard')
-    expect(r.status).toBe(503)
-    expect(r.body.error).toMatch(/Tus datos están a salvo/)
-    expect(fs.existsSync(DB_PATH)).toBe(false)
-    // Al volver a abrir el programa, se acomoda sola.
-    backup.cleanupLeftovers()
-    expect(productNames()).toEqual(before)
+    // Cuando el archivo se libera, el próximo pedido lo resuelve solo (sin reiniciar el programa).
+    expect((await call('GET', '/dashboard')).status).toBe(200)
+    expect(productNames()).toEqual(before) // los datos reales, no los de la copia
     expect(fs.existsSync(PREV)).toBe(false)
+    expect(fs.existsSync(JOURNAL)).toBe(false)
   })
 
   it('si falla el primer paso (apartar la base real), la vuelta atrás no borra la base real', () => {
@@ -375,9 +437,28 @@ describe('Revisión de seguridad: lo que corre después de restaurar tiene vuelt
     }
     expect(productNames()).toEqual(before)
     expect(fs.existsSync(PREV)).toBe(false)
+    expect(fs.existsSync(JOURNAL)).toBe(false)
   })
 
-  it('si quedaron la base y la ".previous", la anterior se guarda como copia antes de borrarla', () => {
+  it('si no se puede confirmar (el diario no se deja borrar), se deshace y los datos quedan como estaban', async () => {
+    run("INSERT INTO products (name, price_retail) VALUES ('Antes de restaurar', 1)")
+    const before = productNames()
+    const lock = lockUnlink(JOURNAL)
+    try {
+      expect(() => backup.restoreFromFile(good)).toThrow(/volvimos a dejar tus datos como estaban/)
+      expect(productNames()).toEqual(before)
+      expect(fs.existsSync(PREV)).toBe(false)
+    } finally {
+      lock.mockRestore()
+    }
+    // El diario que quedó no tiene nada pendiente: no molesta, y la próxima restauración anda normal.
+    const r = await call('POST', `/backups/${path.basename(good)}/restore`)
+    expect(r.status).toBe(200)
+    expect(productNames()).toEqual(['Original'])
+    expect(fs.existsSync(JOURNAL)).toBe(false)
+  })
+
+  it('si quedaron la base y la ".previous" (sin diario: la restauración se confirmó), la anterior se guarda como copia antes de borrarla', () => {
     closeDatabase()
     fs.copyFileSync(good, PREV)
     const count = () => backups().filter((f) => f.startsWith('vinoh-antes-de-restaurar-')).length
@@ -403,24 +484,190 @@ describe('Revisión de seguridad: lo que corre después de restaurar tiene vuelt
     expect(productNames()).toEqual(['Original'])
     fs.rmSync(PREV)
   })
+})
 
-  it('si una mudanza se cortó después de mover el -wal, lo devuelve antes de abrir la base (no se pierden cambios)', () => {
+// ───────────────────────── El diario de la restauración ─────────────────────────
+// Cada test arma a mano un estado del disco como el que deja un corte de luz o un archivo tomado en
+// un paso distinto de la restauración, y comprueba que al volver se sabe qué archivo es cuál.
+describe('El diario de la restauración: después de un corte se sabe qué archivo es cuál', () => {
+  const REAL = ['Original', 'Dato real'] // lo que tiene la base real (la copia nueva solo tiene «Original»)
+  let base = '' // el archivo principal de la base real, SIN su último cambio…
+  let wal = '' // …y el -wal que lo tiene («Solo en el wal»). Aplicado a otra base, la cambiaría.
+
+  beforeEach(() => {
+    run("INSERT INTO products (name, price_retail) VALUES ('Dato real', 1)")
     closeDatabase()
-    // Armamos una base cuyo último cambio está SOLO en el -wal.
-    const snap = path.join(DIR, 'snap.db')
+    base = path.join(DIR, 'real.db')
+    wal = path.join(DIR, 'real.db-wal')
     const c = new DatabaseSync(DB_PATH)
     c.exec('PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0')
-    fs.copyFileSync(DB_PATH, snap)
+    fs.copyFileSync(DB_PATH, base)
     c.exec("INSERT INTO products (name, price_retail) VALUES ('Solo en el wal', 1)")
-    fs.copyFileSync(DB_PATH + '-wal', PREV + '-wal') // el -wal ya se había mudado…
+    fs.copyFileSync(DB_PATH + '-wal', wal)
     c.close()
-    fs.copyFileSync(snap, DB_PATH) // …y el principal no
-    for (const ext of ['-wal', '-shm']) fs.rmSync(DB_PATH + ext, { force: true })
-    fs.rmSync(snap)
+    expect(fs.statSync(wal).size).toBeGreaterThan(0)
+  })
+  afterEach(() => {
+    for (const f of fs.readdirSync(DIR)) if (f.includes('.huerfano-')) fs.rmSync(path.join(DIR, f))
+  })
 
-    expect(() => dbMod.db()).toThrow(backup.RecoveryError) // no abre la base sin su -wal
+  /** Deja el disco en un estado dado (null = ese archivo no está). `journal`: had_wal, 'roto' o null (sin diario). */
+  function disk(f: { db?: string | null; dbWal?: string | null; prev?: string | null; prevWal?: string | null; journal?: boolean | 'roto' | null }) {
+    closeDatabase()
+    const place = (src: string | null | undefined, dest: string) => {
+      fs.rmSync(dest, { force: true })
+      if (src) fs.copyFileSync(src, dest)
+    }
+    for (const ext of ['-shm', '-journal']) for (const f2 of [DB_PATH, PREV]) fs.rmSync(f2 + ext, { force: true })
+    place(f.db, DB_PATH)
+    place(f.dbWal, DB_PATH + '-wal')
+    place(f.prev, PREV)
+    place(f.prevWal, PREV + '-wal')
+    fs.rmSync(JOURNAL, { force: true })
+    if (f.journal === 'roto') fs.writeFileSync(JOURNAL, '{{{ esto no es un diario')
+    else if (f.journal != null) fs.writeFileSync(JOURNAL, JSON.stringify({ v: 1, had_wal: f.journal }))
+  }
+  const settled = () => !fs.existsSync(PREV) && !fs.existsSync(PREV + '-wal') && !fs.existsSync(JOURNAL)
+
+  it('corte después de poner la copia nueva y antes de confirmar: al arrancar vuelve la base real', () => {
+    disk({ db: good, prev: base, journal: false })
+    backup.cleanupLeftovers()
+    expect(productNames()).toEqual(REAL)
+    expect(settled()).toBe(true)
+  })
+
+  it('la base real se apartó con su -wal: vuelve con él (y el -wal de la copia nueva no queda)', () => {
+    const otherWal = path.join(DIR, 'de-la-copia-nueva.wal')
+    fs.writeFileSync(otherWal, Buffer.alloc(4096, 7))
+    disk({ db: good, dbWal: otherWal, prev: base, prevWal: wal, journal: true })
+    backup.cleanupLeftovers()
+    expect(productNames()).toEqual([...REAL, 'Solo en el wal'])
+    expect(settled()).toBe(true)
+  })
+
+  it('…y si el corte fue después de devolver el -wal y antes del archivo principal, el -wal que ya volvió se respeta', () => {
+    disk({ db: null, dbWal: wal, prev: base, journal: true })
+    backup.cleanupLeftovers()
+    expect(productNames()).toEqual([...REAL, 'Solo en el wal'])
+    expect(settled()).toBe(true)
+  })
+
+  it('la base real NO tenía -wal: el que dejó la copia nueva no se le aplica', () => {
+    // Peor caso: un -wal que, puesto junto a la base real, le cambiaría los datos.
+    disk({ db: good, dbWal: wal, prev: base, journal: false })
+    backup.cleanupLeftovers()
+    expect(productNames()).toEqual(REAL) // sin «Solo en el wal»
+    expect(settled()).toBe(true)
+  })
+
+  it('…y si ese -wal no se puede borrar, no se sigue: la base no se abre con un -wal ajeno', async () => {
+    disk({ db: good, dbWal: wal, prev: base, journal: false })
+    const lock = lockUnlink(DB_PATH + '-wal')
+    try {
+      expect(() => backup.cleanupLeftovers()).toThrow(backup.RecoveryError)
+      expect(() => dbMod.db()).toThrow(backup.RecoveryError)
+      expect((await call('GET', '/dashboard')).status).toBe(503)
+      expect(fs.existsSync(PREV)).toBe(true) // la base real sigue apartada, entera
+      expect(fs.readFileSync(PREV).equals(fs.readFileSync(base))).toBe(true)
+    } finally {
+      lock.mockRestore()
+    }
+    expect(productNames()).toEqual(REAL)
+    expect(settled()).toBe(true)
+  })
+
+  it('la base real nunca dejó su lugar pero su -wal sí: se le devuelve antes de abrirla (no se pierden cambios)', () => {
+    disk({ db: base, prevWal: wal, journal: true })
+    const lock = lockRename(PREV + '-wal')
+    try {
+      expect(() => dbMod.db()).toThrow(backup.RecoveryError) // no se abre sin su -wal
+    } finally {
+      lock.mockRestore()
+    }
+    expect(productNames()).toEqual([...REAL, 'Solo en el wal']) // se arregla solo al abrirla
+    expect(settled()).toBe(true)
+  })
+
+  it('un ".previous-wal" suelto y sin diario es una sobra: no se le aplica a la base y se borra', () => {
+    disk({ db: base, prevWal: wal, journal: null })
+    expect(productNames()).toEqual(REAL) // abre normal y sin «Solo en el wal»
+    closeDatabase()
     backup.cleanupLeftovers()
     expect(fs.existsSync(PREV + '-wal')).toBe(false)
-    expect(productNames()).toContain('Solo en el wal')
+    expect(productNames()).toEqual(REAL)
+  })
+
+  it('lo mismo si el diario dice que la base real no tenía -wal', () => {
+    disk({ db: base, prevWal: wal, journal: false })
+    backup.cleanupLeftovers()
+    expect(productNames()).toEqual(REAL)
+    expect(settled()).toBe(true)
+  })
+
+  it('con el diario ilegible igual se vuelve a la base real (con el -wal que quedó apartado junto a ella)', () => {
+    disk({ db: good, prev: base, prevWal: wal, journal: 'roto' })
+    backup.cleanupLeftovers()
+    expect(productNames()).toEqual([...REAL, 'Solo en el wal'])
+    expect(settled()).toBe(true)
+  })
+
+  it('sin diario (una restauración cortada con una versión anterior): un -wal suelto no se aplica ni se borra, se aparta', () => {
+    disk({ db: null, dbWal: wal, prev: base, journal: null })
+    backup.cleanupLeftovers()
+    expect(productNames()).toEqual(REAL)
+    const orphans = fs.readdirSync(DIR).filter((f) => /^vinoh\.db-wal\.huerfano-\d+$/.test(f))
+    expect(orphans.length).toBe(1)
+    expect(fs.readFileSync(path.join(DIR, orphans[0])).equals(fs.readFileSync(wal))).toBe(true)
+  })
+
+  it('si no se puede limpiar una sobra de una restauración anterior, la nueva no empieza (y no toca nada)', () => {
+    disk({ db: base, journal: null })
+    fs.writeFileSync(PREV + '-wal', 'sobra')
+    const lock = lockUnlink(PREV + '-wal')
+    try {
+      expect(() => backup.restoreFromFile(good)).toThrow(/restauración anterior/)
+    } finally {
+      lock.mockRestore()
+    }
+    expect(fs.existsSync(JOURNAL)).toBe(false)
+    expect(fs.existsSync(DB_PATH + '.restoring')).toBe(false)
+    expect(productNames()).toEqual(REAL)
+    fs.rmSync(PREV + '-wal')
+  })
+
+  describe('con la base actual dañada y con cambios sin volcar (-wal)', () => {
+    const junk = Buffer.alloc(8192, 3) // ni siquiera es una base: no se puede abrir ni volcar su -wal
+
+    it('restaurar se lleva la base dañada CON su -wal: la copia nueva queda limpia', () => {
+      disk({ db: null, dbWal: wal, journal: null })
+      fs.writeFileSync(DB_PATH, junk)
+      const safety = () => backups().filter((f) => f.startsWith('vinoh-antes-de-restaurar-'))
+      const had = new Set(safety())
+      backup.restoreFromFile(good)
+      expect(productNames()).toEqual(['Original']) // sin «Solo en el wal»: ese -wal no era de la copia nueva
+      expect(settled()).toBe(true)
+      // La copia "antes de restaurar" guardó la base dañada tal cual, con su -wal al lado.
+      const made = safety().filter((f) => !had.has(f))
+      expect(made.length).toBe(1)
+      expect(fs.readFileSync(path.join(BACKUP_DIR, made[0])).equals(junk)).toBe(true)
+      expect(fs.readFileSync(path.join(BACKUP_DIR, made[0] + '-wal')).equals(fs.readFileSync(wal))).toBe(true)
+    })
+
+    it('si falla apartar el archivo principal después de mover el -wal, el -wal vuelve a su lugar', () => {
+      disk({ db: null, dbWal: wal, journal: null })
+      fs.writeFileSync(DB_PATH, junk)
+      const lock = lockRename(DB_PATH)
+      try {
+        expect(() => backup.restoreFromFile(good)).toThrow(/volvimos a dejar tus datos como estaban/)
+      } finally {
+        lock.mockRestore()
+      }
+      expect(fs.readFileSync(DB_PATH).equals(junk)).toBe(true)
+      expect(fs.readFileSync(DB_PATH + '-wal').equals(fs.readFileSync(wal))).toBe(true)
+      expect(settled()).toBe(true)
+      // Y se puede volver a intentar.
+      backup.restoreFromFile(good)
+      expect(productNames()).toEqual(['Original'])
+    })
   })
 })

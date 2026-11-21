@@ -6,9 +6,19 @@ export class ApiError extends Error {
     public status: number,
     message: string,
     public details?: unknown,
+    /** Algunos errores traen un código para que la pantalla los reconozca (ver server/lib/http.ts). */
+    public code?: string,
   ) {
     super(message)
   }
+}
+
+/**
+ * Los datos no se pueden leer: la base está dañada ('db_damaged') o una restauración quedó sin
+ * terminar ('restore_pending'). En los dos casos el camino es Configuración → Copias de seguridad.
+ */
+export function isDataTrouble(err: unknown): err is ApiError {
+  return err instanceof ApiError && (err.code === 'db_damaged' || err.code === 'restore_pending')
 }
 
 /**
@@ -69,7 +79,8 @@ async function request<T>(method: string, path: string, body?: unknown, params?:
   }
   if (!res.ok) {
     const msg = data && typeof data === 'object' && 'error' in data ? String((data as { error: unknown }).error) : fallbackError(res.status)
-    throw new ApiError(res.status, msg, (data as { details?: unknown })?.details)
+    const extra = data && typeof data === 'object' ? (data as { details?: unknown; code?: unknown }) : {}
+    throw new ApiError(res.status, msg, extra.details, typeof extra.code === 'string' ? extra.code : undefined)
   }
   return data as T
 }

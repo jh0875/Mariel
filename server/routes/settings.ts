@@ -42,7 +42,7 @@ import type { Client, Goal, InflationRate, Product, RecurringExpense, Supplier, 
 import { all, BACKUP_DIR, DATA_DIR, DATA_TABLES, DB_PATH, IN_MEMORY, PROJECT_ROOT, run, scalar, tx } from '../db'
 import { HttpError, badRequest, notFound, validate } from '../lib/http'
 import { addSheet, excelFilename, newWorkbook, sendWorkbookFile, type ExcelSheet } from '../lib/excel'
-import { KEEP_AUTO, KEEP_OTHER, RestoreError, backupKind, backupPath, createBackup, listBackups, restoreFromBuffer, restoreFromFile, type BackupInfo } from '../lib/backup'
+import { KEEP_AUTO, KEEP_OTHER, RecoveryError, RestoreError, backupKind, backupPath, createBackup, listBackups, restoreFromBuffer, restoreFromFile, type BackupInfo } from '../lib/backup'
 import { getSettings, updateSettings } from '../services/settings'
 import { forgetDemoSettings, loadDemoData } from '../seed/demo'
 import { ensureBaseData, wipeAllData } from '../services/setup'
@@ -218,6 +218,8 @@ function describeBackup(b: BackupInfo): BackupRow {
 /** Errores al copiar o restaurar: los nuestros ya vienen en castellano; los demás se explican. */
 function backupError(err: unknown, fallback: string): HttpError {
   if (err instanceof HttpError) return err
+  // Una restauración sin terminar de deshacer: lo explica el manejador general (503), no es un error de esta copia.
+  if (err instanceof RecoveryError) throw err
   if (err instanceof RestoreError) return badRequest(err.message)
   console.error('[VINOH] Error con las copias de seguridad:', err)
   return new HttpError(500, fallback)

@@ -1,9 +1,10 @@
 import { Suspense, useEffect, useState } from 'react'
 import { Link, Navigate, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { Menu, Plus, Receipt, ShoppingBasket, Store, X, FlaskConical } from 'lucide-react'
+import { AlertTriangle, Menu, Plus, Receipt, ShoppingBasket, Store, X, FlaskConical } from 'lucide-react'
 import clsx from 'clsx'
 import { NAV, TONE_VAR } from '@/lib/nav'
 import { useSettings } from '@/lib/queries'
+import { isDataTrouble } from '@/lib/api'
 import { Loading } from '@/components/ui'
 import { ErrorBoundary } from './ErrorBoundary'
 
@@ -106,6 +107,28 @@ function DemoBanner() {
   )
 }
 
+/**
+ * Los datos no se pueden leer (base dañada, o una restauración que quedó sin terminar). Se avisa en
+ * todas las pantallas, con el camino para resolverlo: desde Copias de seguridad se vuelve a una copia
+ * buena sin tocar archivos a mano.
+ */
+function DataTroubleBanner() {
+  const { error } = useSettings()
+  const { pathname } = useLocation()
+  if (!isDataTrouble(error)) return null
+  return (
+    <div role="alert" className="vh-no-print flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-bad/30 bg-bad-soft px-4 py-2.5 text-[14px] text-ink sm:px-8">
+      <AlertTriangle size={17} className="shrink-0 text-bad" aria-hidden />
+      <span className="min-w-0 flex-1 basis-72 font-semibold">{error.message}</span>
+      {pathname !== '/configuracion' && (
+        <Link to="/configuracion#backups" className="font-bold whitespace-nowrap text-bad underline-offset-2 hover:underline">
+          Ir a Copias de seguridad →
+        </Link>
+      )}
+    </div>
+  )
+}
+
 export function AppLayout() {
   const [mobileOpen, setMobileOpen] = useState(false)
   const { pathname } = useLocation()
@@ -148,6 +171,7 @@ export function AppLayout() {
           </div>
         </div>
         <DemoBanner />
+        <DataTroubleBanner />
         <main className="mx-auto w-full max-w-[1320px] px-4 pt-7 pb-16 sm:px-8">
           {/* Un error en una pantalla no se lleva puesto el menú; al cambiar de pantalla se recupera. */}
           <ErrorBoundary inline resetKey={pathname}>

@@ -15,6 +15,7 @@ Decisiones y su porqué:
 | **Lanzador de doble clic** (`INICIAR-VINOH-*.bat/.command`) | Los usuarios no son de sistemas: un clic instala lo necesario la primera vez, compila la interfaz si cambió y abre el navegador. |
 | **Arranque automático opcional** (Configuración → «Arranque automático», `server/lib/autostart.ts`) | El programa va a estar andando cada vez que prenden la compu. Se usa el mecanismo estándar de cada sistema para abrir algo al iniciar sesión (carpeta Inicio de Windows con un `.vbs` sin ventana, LaunchAgent en Mac, `~/.config/autostart` en Linux): no pide ser administrador y se desactiva borrando un archivo. El archivo es la única fuente de verdad (no se guarda en la base). Como corre sin ventana, hay un «Cerrar VINOH!» en la misma sección y lo que pasa al arrancar queda en `data/arranque-automatico.log`. |
 | **Copias de seguridad automáticas diarias** (`data/backups/`: al arrancar y cada hora se revisa si ya hay la de hoy; 30 automáticas + 30 a mano/de seguridad, con cupos separados) | Un archivo local se puede borrar o romper; con esto siempre hay vuelta atrás. Restaurar revisa la copia (integridad, tablas, versión) antes de tocar nada y vuelve sola a la anterior si algo falla. |
+| **Restaurar con «diario» en disco** (`server/lib/restore-journal.ts`) | Restaurar cambia archivos de lugar (la base real se aparta como `vinoh.db.previous`, la copia ocupa su lugar) y cualquier paso puede cortarse (luz, antivirus u OneDrive con un archivo tomado). Antes de mover nada se anota `vinoh.db.restore.json` y recién se borra cuando la copia nueva quedó abierta y probada: ese borrado es la confirmación. **Con diario**, la base buena es la apartada y lo que haya en `vinoh.db` se descarta; **sin diario**, una `.previous` es una sobra de una restauración terminada (se guarda como copia antes de borrarla). El diario anota además si la base real tenía `-wal`, para no aplicarle nunca un `-wal` a la base equivocada. Mientras quede algo por deshacer, `db()` no abre ni crea nada (`RecoveryError` → 503 con mensaje claro) y lo reintenta solo en cada pedido y al arrancar. |
 | **Todo en pesos, montos finales (con impuestos)** | Es lo que la gente ve en el ticket/factura. El dólar es solo referencia (Configuración). |
 | **Criterio devengado para el resultado, percibido para la caja** | Es lo correcto contablemente y se explica en Ayuda ("Resultado ≠ Caja"). |
 | **Costo promedio ponderado con recálculo histórico** | Método estándar para comercios (y aceptado por ARCA). Si se carga algo con fecha vieja o se edita, se recalcula todo el vino en orden y los números cierran. |
@@ -30,8 +31,11 @@ client/            Interfaz (React + Vite + Tailwind v4)
   src/pages/<modulo>/     Una carpeta por pantalla
   src/layout/             Menú lateral, barra superior
 server/            API (Express 5 + node:sqlite)
+  paths.ts                Dónde están las cosas en el disco (carpeta del programa, datos, copias)
   db.ts                   Conexión, migraciones, helpers all/get/run/scalar/tx
-  lib/                    http.ts (errores/validación), excel.ts (exportar/leer), backup.ts, guard.ts (solo localhost + X-VINOH)
+  lib/                    http.ts (errores/validación), excel.ts (exportar/leer), backup.ts (copias y restauración),
+                          restore-journal.ts (diario de la restauración en curso), guard.ts (solo localhost + X-VINOH),
+                          autostart.ts (abrir al prender la compu), lifecycle.ts (cerrar desde la pantalla)
   services/               Lógica de negocio central (stock, pagos, ventas, compras, gastos, finanzas, cashProjection)
   routes/<modulo>.ts      Rutas de cada módulo (cada router define sus paths completos bajo /api)
   seed/demo.ts            Datos de ejemplo

@@ -151,10 +151,13 @@ export const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
     return
   }
   if (err instanceof RecoveryError) {
-    // Una restauración quedó sin terminar: la base no se abre (para no crear una vacía) hasta reiniciar.
-    console.error('[VINOH] Restauración sin terminar:', err.message)
+    // Una restauración quedó sin confirmar y todavía no se pudo deshacer: la base no se abre (para no
+    // usar una que no es la real). Se reintenta en cada pedido, así que suele resolverse solo.
+    console.error('[VINOH] Restauración sin terminar de deshacer:', err.message)
     res.status(503).json({
-      error: 'Tus datos están a salvo, pero una restauración quedó sin terminar. Cerrá VINOH! y volvé a abrirlo: termina de acomodarlos solo.',
+      code: 'restore_pending',
+      error:
+        'Tus datos están a salvo, pero una restauración quedó sin terminar y todavía no pudimos volver a acomodarlos. VINOH! lo reintenta solo: esperá un momento y probá de nuevo. Si sigue igual, cerrá VINOH! y volvé a abrirlo (o reiniciá la compu).',
     })
     return
   }
@@ -168,6 +171,7 @@ export const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
   if (/database disk image is malformed|file is not a database|SQLITE_CORRUPT|SQLITE_NOTADB/i.test(msg)) {
     console.error('[VINOH] La base de datos está dañada:', msg)
     res.status(500).json({
+      code: 'db_damaged',
       error:
         'La base de datos está dañada y no se puede leer. Tus copias de seguridad están a salvo: andá a Configuración → Copias de seguridad y restaurá la última copia buena.',
     })

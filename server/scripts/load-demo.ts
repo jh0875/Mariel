@@ -1,6 +1,8 @@
 // npm run demo → borra los datos y carga los de ejemplo (en la base configurada por VINOH_DATA_DIR o ./data).
 import '../lib/quiet'
 
+import fs from 'node:fs'
+
 const { loadDemoData } = await import('../seed/demo')
 const { DB_PATH, RecoveryError } = await import('../db')
 const { cleanupLeftovers, createBackup } = await import('../lib/backup')
@@ -12,10 +14,15 @@ try {
   console.error(`❌ Una restauración quedó sin terminar y no se pudo acomodar (${err.message}). Abrí VINOH! normalmente para resolverlo; no cargamos el ejemplo.`)
   process.exit(1)
 }
-try {
-  createBackup('antes-de-demo')
-} catch {
-  /* base nueva */
+// Cargar el ejemplo reemplaza todo: si ya hay datos, antes se guarda una copia. Si la copia no se
+// puede hacer, NO se carga nada (lo mismo que hace el botón «Cargar datos de ejemplo» del programa).
+if (fs.existsSync(DB_PATH)) {
+  try {
+    createBackup('antes-de-demo')
+  } catch (err) {
+    console.error(`❌ No se pudo guardar una copia de tus datos antes de cargar el ejemplo (${(err as Error).message}). No cambiamos nada.`)
+    process.exit(1)
+  }
 }
 const t0 = Date.now()
 const counts = loadDemoData()

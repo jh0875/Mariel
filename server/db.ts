@@ -4,14 +4,12 @@ import './lib/quiet'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import fs from 'node:fs'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { BACKUP_DIR, DATA_DIR, DB_PATH, IN_MEMORY, PROJECT_ROOT } from './paths'
+import { PREVIOUS_PATH, RecoveryError, settleBeforeOpen } from './lib/restore-journal'
 
-export const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const dataDirEnv = process.env.VINOH_DATA_DIR
-export const IN_MEMORY = dataDirEnv === ':memory:'
-export const DATA_DIR = IN_MEMORY ? '' : path.resolve(dataDirEnv || path.join(PROJECT_ROOT, 'data'))
-export const DB_PATH = IN_MEMORY ? ':memory:' : path.join(DATA_DIR, 'vinoh.db')
-export const BACKUP_DIR = IN_MEMORY ? '' : path.join(DATA_DIR, 'backups')
+// Las rutas viven en paths.ts y la marca de "restauración sin terminar" en lib/restore-journal.ts;
+// se vuelven a exportar desde acá porque casi todo el programa las importa de db.ts.
+export { BACKUP_DIR, DATA_DIR, DB_PATH, IN_MEMORY, PROJECT_ROOT, PREVIOUS_PATH, RecoveryError }
 
 let _db: DatabaseSync | null = null
 
@@ -80,39 +78,26 @@ function backupBeforeUpgrade(conn: DatabaseSync) {
   }
 }
 
-/**
- * Tus datos quedaron "a mitad de una mudanza" (una restauración se cortó) y todavía no se pudieron
- * volver a poner en su lugar. Mientras tanto NO se abre ni se crea ninguna base: así nunca se usa
- * una vacía en lugar de la real. Al cerrar y volver a abrir el programa se reintenta solo.
- */
-export class RecoveryError extends Error {}
-
-/** Donde queda la base real mientras se restaura una copia (ver lib/backup.ts → restoreFromFile). */
-export const PREVIOUS_PATH = IN_MEMORY ? '' : `${DB_PATH}.previous`
-
-function assertNotMidRestore() {
-  if (IN_MEMORY) return
-  if (!fs.existsSync(DB_PATH) && fs.existsSync(PREVIOUS_PATH)) {
-    throw new RecoveryError('vinoh.db no está y vinoh.db.previous sí (una restauración sin terminar)')
-  }
-  // La base está, pero su -wal (cambios todavía no volcados al archivo principal) quedó del otro lado.
-  if (fs.existsSync(DB_PATH) && !fs.existsSync(PREVIOUS_PATH) && fs.existsSync(`${PREVIOUS_PATH}-wal`) && !fs.existsSync(`${DB_PATH}-wal`)) {
-    throw new RecoveryError('una parte de vinoh.db (el archivo -wal) quedó como vinoh.db.previous-wal')
-  }
-}
-
 function openDatabase(): DatabaseSync {
-  assertNotMidRestore()
+  // Si quedó una restauración de copia sin confirmar, primero se deshace; si no se puede, tira
+  // RecoveryError y NO se abre ni se crea nada (nunca una base vacía en lugar de la real).
+  settleBeforeOpen()
   if (!IN_MEMORY) fs.mkdirSync(DATA_DIR, { recursive: true })
   const conn = new DatabaseSync(DB_PATH)
-  conn.exec('PRAGMA foreign_keys = ON')
-  if (!IN_MEMORY) conn.exec('PRAGMA journal_mode = WAL')
-  conn.exec('PRAGMA busy_timeout = 5000')
   try {
+    conn.exec('PRAGMA foreign_keys = ON')
+    if (!IN_MEMORY) conn.exec('PRAGMA journal_mode = WAL')
+    conn.exec('PRAGMA busy_timeout = 5000')
     backupBeforeUpgrade(conn)
     migrate(conn)
   } catch (err) {
-    conn.close() // que no quede el archivo tomado (en Windows no se podría reemplazar)
+    // Si la base no abre (dañada, o ni siquiera es una base), que no quede el archivo tomado: en
+    // Windows no se lo podría apartar para restaurar una copia encima.
+    try {
+      conn.close()
+    } catch {
+      /* ya estaba cerrada */
+    }
     throw err
   }
   return conn
@@ -120,10 +105,10 @@ function openDatabase(): DatabaseSync {
 
 /** Cierra la conexión (se usa al restaurar un backup y en los tests). */
 export function closeDatabase() {
-  if (_db) {
-    _db.close()
-    _db = null
-  }
+  // Primero se suelta la referencia: si cerrar fallara, igual no se sigue usando una conexión rota.
+  const conn = _db
+  _db = null
+  conn?.close()
 }
 
 /** Abre una base nueva en memoria (para tests). */
