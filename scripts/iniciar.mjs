@@ -53,7 +53,7 @@ if (major < 22 || (major === 22 && minor < 13)) {
 
 function openBrowser(url) {
   const cmd = isWin ? `start "" "${url}"` : process.platform === 'darwin' ? `open "${url}"` : `xdg-open "${url}"`
-  spawn(cmd, { shell: true, stdio: 'ignore', detached: true }).on('error', () => {}).unref()
+  spawn(cmd, { shell: true, stdio: 'ignore', detached: true, windowsHide: true }).on('error', () => {}).unref()
 }
 
 // 2) ¿Ya está abierto? Entonces no hace falta instalar ni preparar nada (y no tocamos la

@@ -102,7 +102,12 @@ describe('Windows (carpeta Inicio)', () => {
     expect([raw[0], raw[1]]).toEqual([0xff, 0xfe]) // BOM de UTF-16 LE
     const content = raw.subarray(2).toString('utf16le')
     expect(content).toContain(`sh.CurrentDirectory = "${PROJECT_ROOT}"`)
-    expect(content).toContain(`sh.Run """${process.execPath}"" ""${SCRIPT}""", 0, False`) // 0 = sin ventana
+    // 0 = sin ventana. El lanzador va relativo a la carpeta: la ruta de VINOH! no pasa por «Run».
+    expect(content).toContain(`sh.Run """${process.execPath}"" ""scripts\\iniciar.mjs""", 0, False`)
+    expect(content).not.toContain(SCRIPT)
+    // Si la carpeta o Node no están, avisa con un cartel en vez de fallar en silencio.
+    expect(content).toMatch(/On Error Resume Next\r\nsh\.CurrentDirectory = /)
+    expect(content.match(/MsgBox /g)?.length).toBe(2)
     expect(content).toContain('env("VINOH_OPEN_BROWSER") = "1"')
     expect(content.split('\r\n').length).toBeGreaterThan(5) // fin de línea de Windows
   })
@@ -118,7 +123,7 @@ describe('Windows (carpeta Inicio)', () => {
     const content = fs.readFileSync(path.join(dir, 'VINOH Finanzas.cmd'), 'utf8')
     expect(content).toMatch(/^@echo off\r\nchcp 65001 >nul\r\n/)
     expect(content).toContain('set "VINOH_OPEN_BROWSER=0"')
-    expect(content).toContain(`start "VINOH! Finanzas" /min "${process.execPath}" "${SCRIPT}"`)
+    expect(content).toContain(`cd /d "${PROJECT_ROOT}" || goto :sincarpeta\r\nstart "VINOH! Finanzas" /min "${process.execPath}" "scripts\\iniciar.mjs"\r\nexit /b 0`)
     await t.put('/system/autostart', { enabled: false })
     expect(files()).toEqual([])
   })

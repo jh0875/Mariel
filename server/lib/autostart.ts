@@ -124,32 +124,55 @@ function launchEnv(openBrowser: boolean): [string, string][] {
 const vbsStr = (s: string) => `"${s.replace(/"/g, '""')}"`
 const vbsUnstr = (s: string) => s.replace(/""/g, '"')
 
-function windowsVbs(node: string, script: string, root: string, env: [string, string][]): string {
+// En Windows el lanzador se nombra relativo a la carpeta de VINOH! (que se fija aparte como carpeta
+// de trabajo). Así la ruta de la carpeta no pasa por la línea de comando: «Run» de Windows reemplaza
+// los %NOMBRE% que encuentra ahí, y una carpeta con % en el nombre se leería mal.
+const WINDOWS_LAUNCHER = 'scripts\\iniciar.mjs'
+
+function windowsVbs(node: string, _script: string, root: string, env: [string, string][]): string {
+  const title = vbsStr('VINOH! Finanzas')
   return [
     "' VINOH! Finanzas: arranque automatico al iniciar sesion (lo creo el programa desde Configuracion).",
     "' Abre VINOH! sin ventana. Para que no arranque mas: en VINOH!, Configuracion,",
-    "' 'Abrir VINOH! al prender la compu', desactivar (o borra este archivo).",
+    "' 'Arranque automatico', desactivar (o borra este archivo).",
     'Set sh = CreateObject("WScript.Shell")',
     'Set env = sh.Environment("PROCESS")',
     ...env.map(([k, v]) => `env(${vbsStr(k)}) = ${vbsStr(v)}`),
+    // Si algo falla (se movió la carpeta, se desinstaló Node), que no sea en silencio ni con un error
+    // técnico de Windows: un cartel que dice qué hacer.
+    'On Error Resume Next',
     `sh.CurrentDirectory = ${vbsStr(root)}`,
-    `sh.Run ${vbsStr(`"${node}" "${script}"`)}, 0, False`,
+    'If Err.Number <> 0 Then',
+    `  MsgBox ${vbsStr(`VINOH! no pudo arrancar solo: no se encuentra su carpeta (${root}).`)} & vbCrLf & ${vbsStr('Si la moviste, abrí VINOH! desde la carpeta nueva y volvé a activar el arranque automático en Configuración.')}, 48, ${title}`,
+    '  WScript.Quit 1',
+    'End If',
+    `sh.Run ${vbsStr(`"${node}" "${WINDOWS_LAUNCHER}"`)}, 0, False`,
+    'If Err.Number <> 0 Then',
+    `  MsgBox ${vbsStr('VINOH! no pudo arrancar solo: no se encuentra Node.js.')} & vbCrLf & ${vbsStr('Abrí VINOH! con doble clic en INICIAR-VINOH-Windows.bat: ahí te dice cómo seguir.')}, 48, ${title}`,
+    'End If',
     '',
   ].join('\r\n')
 }
 
 const cmdQuote = (s: string) => `"${s.replace(/%/g, '%%')}"`
 
-function windowsCmd(node: string, script: string, root: string, env: [string, string][]): string {
+function windowsCmd(node: string, _script: string, root: string, env: [string, string][]): string {
   return [
     '@echo off',
     'chcp 65001 >nul',
     'rem VINOH! Finanzas: arranque automatico al iniciar sesion (lo creo el programa desde Configuracion).',
     'rem Se abre minimizado: no cierres esa ventana. Para que no arranque mas: en VINOH!, Configuracion,',
-    'rem "Abrir VINOH! al prender la compu", desactivar (o borra este archivo).',
+    'rem "Arranque automatico", desactivar (o borra este archivo).',
     ...env.map(([k, v]) => `set "${k}=${v.replace(/%/g, '%%')}"`),
-    `cd /d ${cmdQuote(root)}`,
-    `start "VINOH! Finanzas" /min ${cmdQuote(node)} ${cmdQuote(script)}`,
+    `cd /d ${cmdQuote(root)} || goto :sincarpeta`,
+    `start "VINOH! Finanzas" /min ${cmdQuote(node)} ${cmdQuote(WINDOWS_LAUNCHER)}`,
+    'exit /b 0',
+    ':sincarpeta',
+    'echo.',
+    'echo   VINOH! no pudo arrancar solo: no se encuentra su carpeta.',
+    'echo   Si la moviste, abri VINOH! desde la carpeta nueva y volve a activar el arranque automatico en Configuracion.',
+    'echo.',
+    'pause',
     '',
   ].join('\r\n')
 }
