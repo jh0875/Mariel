@@ -42,7 +42,7 @@ import type { Client, Goal, InflationRate, Product, RecurringExpense, Supplier, 
 import { all, BACKUP_DIR, DATA_DIR, DATA_TABLES, DB_PATH, IN_MEMORY, PROJECT_ROOT, run, scalar, tx } from '../db'
 import { HttpError, badRequest, notFound, validate } from '../lib/http'
 import { addSheet, excelFilename, newWorkbook, sendWorkbookFile, type ExcelSheet } from '../lib/excel'
-import { KEEP_AUTO, KEEP_OTHER, RecoveryError, RestoreError, backupKind, backupPath, createBackup, listBackups, restoreFromBuffer, restoreFromFile, type BackupInfo } from '../lib/backup'
+import { KEEP_AUTO, KEEP_OTHER, RecoveryError, RestoreError, backupKind, backupPath, createBackup, listBackups, restoreFromBuffer, restoreFromFile, startFresh, type BackupInfo } from '../lib/backup'
 import { getSettings, updateSettings } from '../services/settings'
 import { forgetDemoSettings, loadDemoData } from '../seed/demo'
 import { ensureBaseData, wipeAllData } from '../services/setup'
@@ -302,6 +302,20 @@ router.post('/backups/restore-upload', express.raw({ type: () => true, limit: '2
     restoreFromBuffer(buf, { afterOpen: ensureBaseData })
   } catch (err) {
     throw backupError(err, 'No se pudo restaurar ese archivo. Probá de nuevo o con otra copia; si notás algo raro, volvé a la copia «antes de restaurar».')
+  }
+  res.json({ ok: true })
+})
+
+/**
+ * Los datos están dañados y ninguna copia sirve: empezar de cero. Lo dañado se guarda aparte (como
+ * copia «antes de restaurar») y, si los datos en realidad se leen bien, no hace nada (400).
+ */
+router.post('/backups/start-fresh', async (_req, res) => {
+  requireDisk()
+  try {
+    startFresh({ afterOpen: ensureBaseData })
+  } catch (err) {
+    throw backupError(err, 'No se pudo empezar de cero. No cambiamos nada: cerrá VINOH!, volvé a abrirlo y probá de nuevo.')
   }
   res.json({ ok: true })
 })

@@ -48,7 +48,8 @@ const KIND_TONE: Record<string, 'good' | 'sky' | 'warn' | 'neutral'> = {
 
 // ───────────────────────── Copias de seguridad ─────────────────────────
 
-export function BackupsSection() {
+/** `damaged`: los datos actuales no se pueden leer. No hay de qué hacer una copia: solo queda restaurar. */
+export function BackupsSection({ damaged = false }: { damaged?: boolean } = {}) {
   const q = useApi<BackupsResponse>('/backups')
   const confirm = useConfirm()
   const toast = useToast()
@@ -169,9 +170,11 @@ export function BackupsSection() {
             <Button size="sm" icon={Upload} onClick={() => fileInput.current?.click()} loading={upload.isPending}>
               Restaurar desde un archivo
             </Button>
-            <Button size="sm" icon={DatabaseBackup} onClick={() => make.mutate()} loading={make.isPending}>
-              Hacer una copia ahora
-            </Button>
+            {!damaged && (
+              <Button size="sm" icon={DatabaseBackup} onClick={() => make.mutate()} loading={make.isPending}>
+                Hacer una copia ahora
+              </Button>
+            )}
           </>
         ) : null
       }
@@ -210,18 +213,33 @@ export function BackupsSection() {
             pageSize={6}
             dense
             empty={
-              <EmptyState
-                icon={ShieldCheck}
-                title="Todavía no hay copias"
-                compact
-                action={
-                  <Button icon={DatabaseBackup} onClick={() => make.mutate()} loading={make.isPending}>
-                    Hacer la primera copia
-                  </Button>
-                }
-              >
-                La primera copia automática se hace la próxima vez que abras el programa. Si querés, hacé una ahora.
-              </EmptyState>
+              damaged ? (
+                <EmptyState
+                  icon={ShieldCheck}
+                  title="No hay copias guardadas en esta computadora"
+                  compact
+                  action={
+                    <Button icon={Upload} onClick={() => fileInput.current?.click()} loading={upload.isPending}>
+                      Restaurar desde un archivo
+                    </Button>
+                  }
+                >
+                  Si tenés una copia en un pendrive, en tu mail o en tu nube, traela con «Restaurar desde un archivo». Si no tenés ninguna, más abajo podés empezar de cero.
+                </EmptyState>
+              ) : (
+                <EmptyState
+                  icon={ShieldCheck}
+                  title="Todavía no hay copias"
+                  compact
+                  action={
+                    <Button icon={DatabaseBackup} onClick={() => make.mutate()} loading={make.isPending}>
+                      Hacer la primera copia
+                    </Button>
+                  }
+                >
+                  La primera copia automática se hace la próxima vez que abras el programa. Si querés, hacé una ahora.
+                </EmptyState>
+              )
             }
           />
           <p className="mt-3 text-[13px] text-muted">
@@ -235,6 +253,61 @@ export function BackupsSection() {
 }
 
 // ───────────────────────── Tus datos ─────────────────────────
+
+/**
+ * Solo aparece cuando los datos están dañados: la salida para cuando ninguna copia sirve. Deja el
+ * programa como recién instalado, pero lo dañado no se tira (queda guardado como una copia más).
+ */
+export function StartFreshSection() {
+  const confirm = useConfirm()
+  const fresh = useApiMutation(() => api.post('/backups/start-fresh'), {
+    success: 'Listo: VINOH! quedó como recién instalado. Recargamos la página…',
+    onSuccess: () => window.setTimeout(() => window.location.assign('/'), 1200),
+  })
+  const ask = async () => {
+    const ok = await confirm({
+      title: '¿Empezar de cero?',
+      danger: true,
+      confirmText: 'Sí, empezar de cero',
+      message: (
+        <div className="space-y-2">
+          <p>
+            VINOH! va a quedar <b>vacío, como recién instalado</b>: vas a tener que cargar todo de nuevo.
+          </p>
+          <p>
+            <b>Usalo solo si ninguna copia de seguridad sirve.</b> Si tenés una copia buena (en la lista de arriba, en un pendrive o en tu nube), es mucho mejor restaurarla: probá primero con
+            «Restaurar» o «Restaurar desde un archivo».
+          </p>
+          <p>
+            Los datos dañados <b>no se tiran</b>: quedan guardados en la lista de copias como «Antes de restaurar otra copia», por si alguien que sepa de sistemas puede rescatar algo.
+          </p>
+        </div>
+      ),
+    })
+    if (ok) fresh.mutate()
+  }
+  return (
+    <SectionCard
+      id="empezar-de-cero"
+      icon={RotateCcw}
+      title="¿Ninguna copia sirve?"
+      why="Si los datos están dañados y no tenés ninguna copia buena para restaurar, esta es la salida: empezar de nuevo, guardando aparte lo dañado."
+    >
+      <ActionRow
+        icon={RotateCcw}
+        tone="danger"
+        title="Empezar de cero"
+        action={
+          <Button variant="danger" icon={RotateCcw} onClick={ask} loading={fresh.isPending}>
+            Empezar de cero
+          </Button>
+        }
+      >
+        Deja VINOH! vacío, como recién instalado. <b>Primero probá restaurar una copia</b> (acá arriba): esto es para cuando no queda ninguna que sirva.
+      </ActionRow>
+    </SectionCard>
+  )
+}
 
 function ActionRow({
   icon: Icon,

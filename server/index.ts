@@ -9,7 +9,8 @@ import path from 'node:path'
 // Se importan después de silenciar el aviso de node:sqlite (los import estáticos se resuelven antes).
 const { createApp } = await import('./app')
 const { autoBackup, cleanupLeftovers, isCorruptError, startAutoBackupTimer } = await import('./lib/backup')
-const { PROJECT_ROOT, DB_PATH, DATA_DIR, BACKUP_DIR, IN_MEMORY, RecoveryError, UpgradeBackupError, closeDatabase } = await import('./db')
+const { PROJECT_ROOT, DB_PATH, DATA_DIR, BACKUP_DIR, IN_MEMORY, RecoveryError, UpgradeBackupError, closeDatabase, db } = await import('./db')
+const { ensureBaseData } = await import('./services/setup')
 const { acquireDataLock, DataDirBusyError } = await import('./lib/instance-lock')
 const { refreshAutostartIfStale } = await import('./lib/autostart')
 const { onShutdownRequest } = await import('./lib/lifecycle')
@@ -135,6 +136,19 @@ function dataInUse(): never {
   process.exit(EXIT_NOT_THIS_ONE)
 }
 
+/** La carpeta de datos no existe o no se puede escribir (sin permiso, disco desconectado o lleno). */
+function dataDirUnusable(err: Error): never {
+  say()
+  say('❌  VINOH! no puede usar la carpeta donde se guardan tus datos.')
+  say(`    Carpeta: ${DATA_DIR}`)
+  say(`    Motivo técnico: ${err.message}`)
+  say('    Revisá que el disco esté conectado y con lugar libre, y que esa carpeta se pueda escribir')
+  say('    (si la carpeta de VINOH! está en un pendrive, un disco externo o una carpeta de red, que esté conectado).')
+  say('    Después volvé a abrir VINOH!. No se tocó ningún dato.')
+  say()
+  process.exit(1)
+}
+
 function whoAnswered(r: Running): never {
   if (isThisOne(r)) alreadyOpen()
   otherRunning(r)
@@ -154,7 +168,7 @@ for (let attempt = 0; ; attempt++) {
     acquireDataLock()
     break
   } catch (err) {
-    if (!(err instanceof DataDirBusyError)) throw err
+    if (!(err instanceof DataDirBusyError)) dataDirUnusable(err as Error)
   }
   const answered = await whoIsRunning(1000)
   if (answered) whoAnswered(answered)
@@ -163,37 +177,32 @@ for (let attempt = 0; ; attempt++) {
   await new Promise((resolve) => setTimeout(resolve, 500))
 }
 
-/** Una restauración de copia quedó sin confirmar y no pudimos volver a poner tus datos en su lugar. */
-function recoveryFailed(err: Error): never {
-  // NO seguimos: arrancar sería usar una base que no es la tuya (o crear una vacía).
-  say()
-  say('⚠️  Una restauración de copia quedó sin terminar y hay que volver a acomodar tus datos.')
-  say('    Intentamos hacerlo solos y no se pudo (un archivo puede estar tomado por un antivirus, OneDrive u otra')
-  say('    ventana de VINOH!, o puede faltar permiso o espacio en el disco).')
-  say(`    Motivo técnico: ${err.message}`)
-  say('    Tus datos NO se perdieron: siguen en esta carpeta (no borres ni muevas nada de ahí):')
-  say(`    ${DATA_DIR}`)
-  say('    Cerrá todo, esperá un minuto y volvé a abrir VINOH!: lo vamos a intentar de nuevo.')
-  say('    Si sigue sin poder, reiniciá la computadora y volvé a abrirlo.')
-  say()
-  process.exit(1)
-}
+/**
+ * Una restauración de copia quedó sin confirmar y todavía no pudimos volver a poner tus datos en su
+ * lugar (un archivo tomado, sin permiso, sin espacio). NO se abre ninguna base —sería usar una que no
+ * es la tuya, o crear una vacía—, pero el programa arranca igual, en modo limitado: lo reintenta solo
+ * (en cada pedido y cada pocos segundos) y la pantalla lo explica. Cerrarse con un aviso en la
+ * ventana no sirve cuando VINOH! arranca solo al prender la compu: esa ventana no existe.
+ */
+let pending: Error | null = null
 
 try {
   cleanupLeftovers()
 } catch (err) {
-  if (err instanceof RecoveryError) recoveryFailed(err)
-  throw err
+  if (!(err instanceof RecoveryError)) throw err
+  pending = err
 }
 
 let app: ReturnType<typeof createApp>
 /** Los datos están dañados: el programa abre igual, solo para volver a una copia de seguridad. */
 let damaged: Error | null = null
 try {
-  app = createApp()
+  app = createApp({ skipDatabase: pending !== null })
 } catch (err) {
-  if (err instanceof RecoveryError) recoveryFailed(err)
-  if (isCorruptError(err)) {
+  if (err instanceof RecoveryError) {
+    pending = err
+    app = createApp({ skipDatabase: true })
+  } else if (isCorruptError(err)) {
     // En vez de pedirle a la persona que mueva archivos a mano (y arriesgar que un archivo viejo
     // quede mezclado con la copia), se restaura desde la pantalla, que hace todos los cuidados.
     damaged = err as Error
@@ -228,8 +237,30 @@ try {
   }
 }
 
-if (!damaged) autoBackup()
+if (!damaged && !pending) autoBackup()
 startAutoBackupTimer() // si queda abierto varios días, igual hace la copia diaria
+
+// Con una restauración pendiente: además de reintentarlo en cada pedido, se reintenta solo cada pocos
+// segundos. Cuando sale, la base queda abierta, se asegura lo básico y se hace la copia del día.
+if (pending) {
+  const retry = setInterval(() => {
+    try {
+      db() // vuelve a intentar acomodar los datos; si todavía no se puede, tira RecoveryError
+      ensureBaseData()
+    } catch (err) {
+      if (err instanceof RecoveryError) return // todavía no: se sigue probando
+      clearInterval(retry) // ya no es la restauración: es otro problema, y la pantalla lo explica
+      say(`⚠️  Tus datos volvieron a su lugar, pero no se pudieron abrir (${(err as Error).message}). Mirá el aviso en la pantalla.`)
+      return
+    }
+    clearInterval(retry)
+    pending = null
+    say('✅  Listo: tus datos volvieron a su lugar y VINOH! ya funciona normalmente.')
+    say()
+    autoBackup()
+  }, 5000)
+  retry.unref()
+}
 
 const server = app.listen(PORT, HOST)
 
@@ -247,12 +278,23 @@ onShutdownRequest(() => {
 
 server.once('listening', () => {
   say()
-  if (damaged) {
+  if (pending) {
+    say('⚠️  Una restauración de copia quedó sin terminar y hay que volver a acomodar tus datos.')
+    say('    Intentamos hacerlo solos y todavía no se pudo (un archivo puede estar tomado por un antivirus u')
+    say('    OneDrive, o puede faltar permiso o espacio en el disco).')
+    say(`    Motivo técnico: ${pending.message}`)
+    say('    Tus datos NO se perdieron: siguen en esta carpeta (no borres ni muevas nada de ahí):')
+    say(`    ${DATA_DIR}`)
+    say('    VINOH! quedó abierto y lo sigue intentando solo cada pocos segundos: la pantalla avisa mientras tanto')
+    say(`    y vuelve a funcionar sola cuando se pueda (${URL}).`)
+    say('    Si en unos minutos sigue igual, reiniciá la computadora.')
+  } else if (damaged) {
     say('⚠️  No pudimos abrir tus datos: el archivo está dañado.')
     say(`    Motivo técnico: ${damaged.message}`)
     say('    VINOH! se abrió igual, solo para que vuelvas a una copia de seguridad (no hace falta mover archivos a mano):')
     say(`👉  En el navegador (${URL}) andá a Configuración → Copias de seguridad y tocá «Restaurar» en la copia más nueva.`)
     say('    Antes de cambiar nada, el programa guarda aparte los datos dañados, por las dudas.')
+    say('    Si no hay ninguna copia que sirva, en esa misma pantalla está «Empezar de cero» (lo dañado también se guarda).')
     say(`💾  Tus copias están en: ${BACKUP_DIR}`)
   } else {
     say(AUTOSTART ? `🍷  VINOH! Finanzas arrancó solo (${new Date().toLocaleString('es-AR')})` : '🍷  VINOH! Finanzas está andando')

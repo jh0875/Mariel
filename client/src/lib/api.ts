@@ -15,10 +15,18 @@ export class ApiError extends Error {
 
 /**
  * Los datos no se pueden leer: la base está dañada ('db_damaged') o una restauración quedó sin
- * terminar ('restore_pending'). En los dos casos el camino es Configuración → Copias de seguridad.
+ * terminar ('restore_pending'). Son dos problemas distintos, con salidas distintas:
+ * - dañada → volver a una copia desde Configuración → Copias de seguridad;
+ * - restauración sin terminar → esperar: el programa lo reintenta solo (restaurar otra copia no sirve).
  */
 export function isDataTrouble(err: unknown): err is ApiError {
-  return err instanceof ApiError && (err.code === 'db_damaged' || err.code === 'restore_pending')
+  return isDbDamaged(err) || isRestorePending(err)
+}
+export function isDbDamaged(err: unknown): err is ApiError {
+  return err instanceof ApiError && err.code === 'db_damaged'
+}
+export function isRestorePending(err: unknown): err is ApiError {
+  return err instanceof ApiError && err.code === 'restore_pending'
 }
 
 /**

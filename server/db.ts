@@ -5,6 +5,7 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import fs from 'node:fs'
 import path from 'node:path'
 import { BACKUP_DIR, DATA_DIR, DB_PATH, IN_MEMORY, PROJECT_ROOT } from './paths'
+import { acquireDataLock } from './lib/instance-lock'
 import { PREVIOUS_PATH, RecoveryError, settleBeforeOpen } from './lib/restore-journal'
 
 // Las rutas viven en paths.ts y la marca de "restauración sin terminar" en lib/restore-journal.ts;
@@ -16,6 +17,11 @@ let _db: DatabaseSync | null = null
 export function db(): DatabaseSync {
   if (!_db) _db = openDatabase()
   return _db
+}
+
+/** ¿Hay una conexión abierta ahora? (Para no abrir —ni crear— la base solo por preguntar.) */
+export function isDatabaseOpen(): boolean {
+  return _db !== null
 }
 
 /**
@@ -79,6 +85,10 @@ function backupBeforeUpgrade(conn: DatabaseSync) {
 }
 
 function openDatabase(): DatabaseSync {
+  // Un solo programa por carpeta de datos (lib/instance-lock.ts). El servidor ya tomó el candado al
+  // arrancar; pedirlo también acá hace que NINGÚN camino (un script, una herramienta) abra los datos
+  // que está usando otro: si están tomados, tira DataDirBusyError y no se toca nada.
+  acquireDataLock()
   // Si quedó una restauración de copia sin confirmar, primero se deshace; si no se puede, tira
   // RecoveryError y NO se abre ni se crea nada (nunca una base vacía en lugar de la real).
   settleBeforeOpen()

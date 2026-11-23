@@ -3,13 +3,13 @@
 // Cada sección se guarda por separado (PUT /settings solo con sus claves).
 import { Boxes, CreditCard, Database, DatabaseBackup, DollarSign, Landmark, Percent, Power, Store, Tags } from 'lucide-react'
 import type { BackupRow } from './types'
-import { api, isDataTrouble } from '@/lib/api'
+import { api, isDbDamaged, isRestorePending } from '@/lib/api'
 import { bytes, SectionIndex, useDirtyRegistry, useHashScroll, type IndexItem } from './parts'
 import { useApiMutation, useSettings } from '@/lib/queries'
 import { useLeaveGuard } from '@/lib/leaveGuard'
 import { Button, ErrorState, ExportButton, HelpBox, Loading, PageHeader } from '@/components/ui'
 import { AccountsSection, BusinessSection, CategoriesSection, PaymentMethodsSection, PricingSection, StockDefaultsSection, UsdSection } from './sections'
-import { BackupsSection, DataSection } from './data'
+import { BackupsSection, DataSection, StartFreshSection } from './data'
 import { AutostartSection } from './arranque'
 
 const INDEX: IndexItem[] = [
@@ -42,19 +42,23 @@ export default function ConfiguracionPage() {
   const s = settings.data
   // Si los datos no se pueden leer, solo quedan las secciones que no dependen de ellos (y el índice las refleja).
   const limited = !settings.isLoading && (!!settings.error || !s)
-  const index = limited ? ['backups', 'arranque'].map((id) => INDEX.find((i) => i.id === id)!) : INDEX
+  // (Con una restauración sin terminar tampoco están las copias: no se puede restaurar hasta que se acomode.)
+  const index = limited ? (isRestorePending(settings.error) ? ['arranque'] : ['backups', 'arranque']).map((id) => INDEX.find((i) => i.id === id)!) : INDEX
   return (
     <>
       <PageHeader
         title="Configuración"
         description="Los datos de tu negocio, cómo cobrás, tus categorías de gastos, tus copias de seguridad… todo lo que hace que los números del sistema sean los tuyos."
         actions={
-          <>
-            <ExportButton path="/export/all" label="Descargar todo en Excel" />
-            <Button variant="primary" icon={DatabaseBackup} onClick={() => backup.mutate()} loading={backup.isPending}>
-              Hacer una copia ahora
-            </Button>
-          </>
+          // Sin datos que leer no hay Excel ni copia que hacer: los botones solo darían un error.
+          limited ? undefined : (
+            <>
+              <ExportButton path="/export/all" label="Descargar todo en Excel" />
+              <Button variant="primary" icon={DatabaseBackup} onClick={() => backup.mutate()} loading={backup.isPending}>
+                Hacer una copia ahora
+              </Button>
+            </>
+          )
         }
       />
       <HelpBox id="config">
@@ -86,14 +90,27 @@ export default function ConfiguracionPage() {
           ) : settings.error || !s ? (
             <>
               <ErrorState error={settings.error ?? 'No pudimos leer la configuración.'} onRetry={() => settings.refetch()} />
-              {/* Las copias y el arranque no dependen de los datos: siguen a mano justo cuando más se necesitan. */}
-              {isDataTrouble(settings.error) && (
+              {isRestorePending(settings.error) ? (
+                // Una restauración sin terminar no se arregla restaurando otra copia (el programa no lo
+                // permite hasta acomodar los datos): hay que esperar, y la pantalla se actualiza sola.
                 <p className="text-[14.5px] text-ink-soft">
-                  <b className="text-ink">Qué hacer:</b> acá abajo están tus copias de seguridad. Tocá <b className="text-ink">«Restaurar»</b> en la más nueva (la de arriba) para volver a como
-                  estaba todo en ese momento. Antes de cambiar nada, el programa guarda aparte los datos de ahora, por las dudas.
+                  <b className="text-ink">Qué hacer:</b> por ahora, nada. VINOH! está volviendo a acomodar tus datos y lo reintenta solo cada pocos segundos; cuando termine, esta pantalla se
+                  actualiza sola. <b className="text-ink">No hace falta restaurar ninguna copia</b> (y mientras tanto no se puede). Si en unos minutos sigue igual, reiniciá la compu.
                 </p>
+              ) : (
+                <>
+                  {/* Las copias y el arranque no dependen de los datos: siguen a mano justo cuando más se necesitan. */}
+                  {isDbDamaged(settings.error) && (
+                    <p className="text-[14.5px] text-ink-soft">
+                      <b className="text-ink">Qué hacer:</b> acá abajo están tus copias de seguridad. Tocá <b className="text-ink">«Restaurar»</b> en la más nueva que diga{' '}
+                      <b className="text-ink">«Automática del día»</b> o <b className="text-ink">«Hecha a mano»</b>, para volver a como estaba todo en ese momento. (Las que dicen «Antes de restaurar
+                      otra copia» pueden ser los datos dañados de ahora, que el programa guarda aparte por las dudas antes de cambiar nada.)
+                    </p>
+                  )}
+                  <BackupsSection damaged={isDbDamaged(settings.error)} />
+                  {isDbDamaged(settings.error) && <StartFreshSection />}
+                </>
               )}
-              <BackupsSection />
               <AutostartSection />
             </>
           ) : (

@@ -77,6 +77,26 @@ describe('Un solo VINOH! por carpeta de datos', () => {
     expect(tryFromOutside()).toBe('ocupado')
   }, 20_000)
 
+  it('con los datos tomados por otro, ni se abre la base ni se hace la limpieza del arranque ni se restaura (y no se crea nada)', async () => {
+    const dbMod = await import('../db')
+    const backup = await import('../lib/backup')
+    const other = new DatabaseSync(lock.LOCK_PATH)
+    other.exec('BEGIN EXCLUSIVE')
+    try {
+      expect(() => dbMod.db()).toThrow(lock.DataDirBusyError)
+      expect(() => backup.cleanupLeftovers()).toThrow(lock.DataDirBusyError)
+      expect(() => backup.restoreFromFile(path.join(DIR, 'no-importa.db'))).toThrow(lock.DataDirBusyError)
+      expect(() => backup.startFresh()).toThrow(lock.DataDirBusyError)
+      expect(fs.existsSync(dbMod.DB_PATH)).toBe(false)
+    } finally {
+      other.close()
+    }
+    dbMod.db() // cuando el otro los suelta, sí
+    expect(fs.existsSync(dbMod.DB_PATH)).toBe(true)
+    expect(tryFromOutside()).toBe('ocupado') // y desde ahí los tiene este programa
+    dbMod.closeDatabase()
+  })
+
   it('si el archivo del candado quedó ilegible, se vacía (no se borra ni se crea otro) y se toma', () => {
     lock.releaseDataLock()
     fs.writeFileSync(lock.LOCK_PATH, crypto.randomBytes(5000))

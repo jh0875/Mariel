@@ -305,10 +305,33 @@ export const FAQ: FaqItem[] = [
           </li>
         </Steps>
         Todo vuelve a como estaba cuando se hizo esa copia; lo que hayas cargado después hay que cargarlo de nuevo. Los datos dañados no se tiran: quedan guardados como «Antes de restaurar otra
-        copia».
+        copia» (por eso, si probás de nuevo, elegí una copia que diga «Automática del día» o «Hecha a mano»).
+        <p className="mt-2">
+          <b>¿Y si no tengo ninguna copia?</b> Primero buscá si guardaste alguna en un pendrive, en tu mail o en tu nube: se trae con <b>«Restaurar desde un archivo»</b>. Si de verdad no hay
+          ninguna, en esa misma pantalla aparece <b>«Empezar de cero»</b>: deja VINOH! como recién instalado (hay que cargar todo de nuevo), y lo dañado igual queda guardado aparte.
+        </p>
         <Why>
           No hace falta mover archivos a mano (es fácil equivocarse y mezclar un archivo viejo con uno nuevo). Y restaurar tiene vuelta atrás: si se corta la luz justo en el medio, al volver a abrir
           VINOH! deja todo como estaba.
+        </Why>
+      </>
+    ),
+  },
+  {
+    id: 'faq-restauracion-pendiente',
+    q: '¿Qué hago si el aviso rojo dice que «una restauración quedó sin terminar»?',
+    keywords: 'restauración sin terminar pendiente reintentando solo aviso rojo esperar acomodar datos a salvo corte de luz antivirus',
+    a: (
+      <>
+        Nada: esperar. Tus datos están a salvo. Pasa cuando se estaba volviendo a una copia y algo lo cortó en el medio (un corte de luz, o un antivirus que tenía tomado un archivo). VINOH! vuelve a
+        dejar tus datos como estaban y lo <b>reintenta solo cada pocos segundos</b>; cuando termina, el aviso se va y la pantalla se actualiza sola.
+        <Steps>
+          <li>Esperá un par de minutos sin tocar nada de la carpeta de VINOH!.</li>
+          <li>Si sigue igual, reiniciá la compu y volvé a abrir VINOH! (lo intenta de nuevo al arrancar).</li>
+        </Steps>
+        <Why>
+          Mientras no pueda terminar de acomodar los archivos, VINOH! prefiere no mostrarte nada antes que mostrarte datos que no son los tuyos (una copia a medio poner, o un sistema vacío). Por
+          eso tampoco deja restaurar otra copia encima hasta resolverlo.
         </Why>
       </>
     ),

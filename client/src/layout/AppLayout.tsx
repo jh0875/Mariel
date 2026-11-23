@@ -1,10 +1,11 @@
-import { Suspense, useEffect, useState } from 'react'
+import { Suspense, useEffect, useRef, useState } from 'react'
 import { Link, Navigate, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { AlertTriangle, Menu, Plus, Receipt, ShoppingBasket, Store, X, FlaskConical } from 'lucide-react'
+import { useQueryClient } from '@tanstack/react-query'
+import { AlertTriangle, Loader2, Menu, Plus, Receipt, ShoppingBasket, Store, X, FlaskConical } from 'lucide-react'
 import clsx from 'clsx'
 import { NAV, TONE_VAR } from '@/lib/nav'
 import { useSettings } from '@/lib/queries'
-import { isDataTrouble } from '@/lib/api'
+import { isDataTrouble, isRestorePending } from '@/lib/api'
 import { Loading } from '@/components/ui'
 import { ErrorBoundary } from './ErrorBoundary'
 
@@ -108,22 +109,45 @@ function DemoBanner() {
 }
 
 /**
- * Los datos no se pueden leer (base dañada, o una restauración que quedó sin terminar). Se avisa en
- * todas las pantallas, con el camino para resolverlo: desde Copias de seguridad se vuelve a una copia
- * buena sin tocar archivos a mano.
+ * Los datos no se pueden leer. Se avisa en todas las pantallas, con el camino para resolverlo, que
+ * depende del problema:
+ * - base dañada → desde Copias de seguridad se vuelve a una copia buena, sin tocar archivos a mano;
+ * - una restauración que quedó sin terminar → no hay que hacer nada: el programa lo reintenta solo.
+ *   La pantalla vuelve a preguntar cada pocos segundos y, cuando los datos vuelven, se actualiza sola.
  */
 function DataTroubleBanner() {
-  const { error } = useSettings()
+  const { error, refetch } = useSettings()
   const { pathname } = useLocation()
+  const qc = useQueryClient()
+  const pending = isRestorePending(error)
+  useEffect(() => {
+    if (!pending) return
+    const timer = window.setInterval(() => void refetch(), 5000)
+    return () => window.clearInterval(timer)
+  }, [pending, refetch])
+  // Cuando el problema se va, se vuelve a pedir todo: lo que estaba en pantalla era el error.
+  const hadTrouble = useRef(false)
+  useEffect(() => {
+    const trouble = isDataTrouble(error)
+    if (hadTrouble.current && !error) void qc.invalidateQueries()
+    hadTrouble.current = trouble
+  }, [error, qc])
   if (!isDataTrouble(error)) return null
   return (
     <div role="alert" className="vh-no-print flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-bad/30 bg-bad-soft px-4 py-2.5 text-[14px] text-ink sm:px-8">
       <AlertTriangle size={17} className="shrink-0 text-bad" aria-hidden />
       <span className="min-w-0 flex-1 basis-72 font-semibold">{error.message}</span>
-      {pathname !== '/configuracion' && (
-        <Link to="/configuracion#backups" className="font-bold whitespace-nowrap text-bad underline-offset-2 hover:underline">
-          Ir a Copias de seguridad →
-        </Link>
+      {pending ? (
+        <span className="inline-flex items-center gap-1.5 font-bold whitespace-nowrap text-bad">
+          <Loader2 size={15} className="animate-spin" aria-hidden />
+          Reintentando solo…
+        </span>
+      ) : (
+        pathname !== '/configuracion' && (
+          <Link to="/configuracion#backups" className="font-bold whitespace-nowrap text-bad underline-offset-2 hover:underline">
+            Ir a Copias de seguridad →
+          </Link>
+        )
       )}
     </div>
   )
