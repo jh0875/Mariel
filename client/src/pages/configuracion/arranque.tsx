@@ -50,7 +50,7 @@ export function AutostartSection() {
     if (q.data?.enabled) setOpenBrowser(q.data.open_browser)
   }, [q.data?.enabled, q.data?.open_browser])
 
-  const save = useApiMutation((v: { enabled: boolean; open_browser: boolean }) => api.put<AutostartStatus>('/system/autostart', v), {
+  const save = useApiMutation((v: { enabled: boolean; open_browser: boolean; take_over?: boolean }) => api.put<AutostartStatus>('/system/autostart', v), {
     success: (r) =>
       r.enabled
         ? r.open_browser
@@ -84,7 +84,8 @@ export function AutostartSection() {
   }
 
   const st = q.data
-  const otherFolder = !!st?.outdated && !!st.target_dir && st.target_dir !== st.current_dir
+  // El arranque está activado, pero no es el de este VINOH!: abre otra carpeta, o no se pudo leer.
+  const otherFolder = !!st?.enabled && st.other_folder
   return (
     <SectionCard
       id="arranque"
@@ -115,7 +116,10 @@ export function AutostartSection() {
               disabled={save.isPending}
               onChange={(v) => {
                 setOpenBrowser(v)
-                if (st.enabled) save.mutate({ enabled: true, open_browser: v })
+                // Se guarda al toque solo si el arranque ya es de este VINOH! y está al día. Si hoy abre
+                // otra carpeta (o está desactualizado), cambiar esta opción no lo repunta en silencio:
+                // queda elegida y se aplica con el botón «Actualizar para esta carpeta».
+                if (st.enabled && !st.outdated) save.mutate({ enabled: true, open_browser: v })
               }}
               label="Y que además se abra en el navegador"
               hint={
@@ -128,15 +132,18 @@ export function AutostartSection() {
 
           {st.enabled && st.outdated && (
             <Warn>
-              {otherFolder ? (
+              {otherFolder && st.target_dir ? (
                 <>
-                  Está activado, pero abre VINOH! desde <b>otra carpeta</b> ({st.target_dir}). Si esta es la carpeta que usás ahora, actualizalo para que abra esta y no la vieja.
+                  Está activado, pero abre VINOH! desde <b>otra carpeta</b> ({st.target_dir}), no desde esta ({st.current_dir}). Si esta es la que usás ahora, actualizalo para que abra esta y
+                  no la otra.
                 </>
+              ) : otherFolder ? (
+                <>Está activado, pero no pudimos leer cómo quedó anotado (puede haberse dañado el archivo). Actualizalo para dejarlo bien para esta carpeta.</>
               ) : (
                 <>Está activado, pero con una configuración vieja (por ejemplo, de antes de actualizar el programa o Node). Actualizalo para asegurarte de que arranque bien.</>
               )}
               <div className="mt-2">
-                <Button size="sm" icon={RefreshCw} loading={save.isPending} onClick={() => save.mutate({ enabled: true, open_browser: openBrowser })}>
+                <Button size="sm" icon={RefreshCw} loading={save.isPending} onClick={() => save.mutate({ enabled: true, open_browser: openBrowser, take_over: true })}>
                   Actualizar para esta carpeta
                 </Button>
               </div>

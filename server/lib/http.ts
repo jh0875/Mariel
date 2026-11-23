@@ -153,7 +153,7 @@ export const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
   if (err instanceof RecoveryError) {
     // Una restauración quedó sin confirmar y todavía no se pudo deshacer: la base no se abre (para no
     // usar una que no es la real). Se reintenta en cada pedido, así que suele resolverse solo.
-    console.error('[VINOH] Restauración sin terminar de deshacer:', err.message)
+    logLimited(`pendiente:${err.message}`, '[VINOH] Restauración sin terminar de deshacer:', err.message)
     res.status(503).json({
       code: 'restore_pending',
       error:
@@ -169,7 +169,7 @@ export const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
     return
   }
   if (/database disk image is malformed|file is not a database|SQLITE_CORRUPT|SQLITE_NOTADB/i.test(msg)) {
-    console.error('[VINOH] La base de datos está dañada:', msg)
+    logLimited(`dañada:${msg}`, '[VINOH] La base de datos está dañada:', msg)
     res.status(500).json({
       code: 'db_damaged',
       error:
@@ -185,6 +185,38 @@ export const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
     res.status(400).json({ error: 'Los datos enviados no tienen un formato válido.' })
     return
   }
-  console.error('[VINOH] Error inesperado:', err)
+  // Un pedido mal armado (ej. una dirección con % sueltos, que Express no puede leer) no es una
+  // falla del programa: se contesta "pedido inválido" sin anotar nada.
+  const status = Number(err?.status ?? err?.statusCode)
+  if (status >= 400 && status < 500) {
+    res.status(status).json({ error: status === 404 ? 'Eso no existe en el sistema.' : 'El pedido no tiene un formato válido.' })
+    return
+  }
+  logLimited(`inesperado:${msg}`, '[VINOH] Error inesperado:', err)
   res.status(500).json({ error: 'Uy, algo salió mal en el sistema. Probá de nuevo; si sigue pasando, reiniciá el programa.' })
+}
+
+/**
+ * Anota un error, pero el mismo error como mucho una vez por minuto (después avisa cuántas veces
+ * más pasó). Si algo falla en cada pedido —la base dañada, por ejemplo— no tiene sentido repetirlo
+ * miles de veces: cuando el programa arranca solo, lo que se anota va a un archivo en el disco.
+ */
+const LOG_EVERY_MS = 60_000
+const recentLogs = new Map<string, { at: number; skipped: number }>()
+export function logLimited(key: string, ...args: unknown[]) {
+  const now = Date.now()
+  const prev = recentLogs.get(key)
+  if (prev && now - prev.at < LOG_EVERY_MS) {
+    prev.skipped++
+    return
+  }
+  if (recentLogs.size > 200) recentLogs.clear() // tope de memoria: nunca crece sin límite
+  recentLogs.set(key, { at: now, skipped: 0 })
+  if (prev?.skipped) console.error(...args, `(y ${prev.skipped} ${prev.skipped === 1 ? 'vez' : 'veces'} más desde el aviso anterior)`)
+  else console.error(...args)
+}
+
+/** Solo para las pruebas: olvidar lo que ya se anotó. */
+export function resetLogLimits() {
+  recentLogs.clear()
 }

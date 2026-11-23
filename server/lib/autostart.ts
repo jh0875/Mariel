@@ -10,7 +10,9 @@
 // - Mac: un LaunchAgent (~/Library/LaunchAgents/ar.vinoh.finanzas.plist).
 // - Linux: un acceso en ~/.config/autostart (lo leen GNOME, KDE, XFCE, Cinnamon…).
 // Se anotan las rutas completas de Node y de esta carpeta. Si después movés la carpeta, la pantalla
-// de Configuración lo avisa; si Node cambió de lugar (una actualización), se corrige solo al abrir.
+// de Configuración lo avisa y pide confirmar antes de cambiarlo (nunca se repunta solo a otra
+// carpeta). Lo único que se corrige solo, al abrir, es lo que le impediría arrancar: que Node haya
+// cambiado de lugar, o que la compu ya no pueda correr ese tipo de archivo. Lo demás se respeta.
 //
 // El archivo es la única fuente de verdad: si alguien lo borra a mano, la pantalla muestra
 // "desactivado". Nada de esto se guarda en la base.
@@ -33,6 +35,8 @@ export interface AutostartStatus {
   outdated: boolean
   /** Carpeta desde la que lo abre el arranque automático actual (si se pudo leer). */
   target_dir: string | null
+  /** Está activado, pero para otra carpeta (o el archivo no se pudo leer): cambiarlo pide confirmación. */
+  other_folder: boolean
   /** Carpeta del VINOH! que está andando ahora. */
   current_dir: string
   /** Cómo lo hace en esta compu, en palabras simples. */
@@ -55,24 +59,29 @@ export const AUTOSTART_LOG_NAME = 'arranque-automatico.log'
 interface Entry {
   file: string
   encoding: 'utf8' | 'utf16le-bom'
+  /** El archivo para este VINOH!, con el Node de ahora. */
   build: (openBrowser: boolean) => string
-  /** Carpeta y Node que figuran en un archivo de este tipo. */
+  /** El archivo con un Node y unas variables dadas (para corregir uno existente sin cambiarle lo demás). */
+  generate: (node: string, env: [string, string][]) => string
+  /** Carpeta, Node y variables que figuran en un archivo de este tipo. */
   parse: (content: string) => Parsed
 }
 
+// Las tres variables VINOH_AUTOSTART_* existen SOLO para las pruebas (simular otro sistema y usar una
+// carpeta temporal en vez del inicio real). Por eso se respetan únicamente en modo de prueba (base
+// en memoria): en un VINOH! de verdad no cambian nada, estén o no en el entorno.
 function platform(): AutostartPlatform | null {
-  // VINOH_AUTOSTART_PLATFORM existe solo para probar cómo queda el archivo de otro sistema.
-  const p = process.env.VINOH_AUTOSTART_PLATFORM || process.platform
+  const p = (IN_MEMORY && process.env.VINOH_AUTOSTART_PLATFORM) || process.platform
   return p === 'win32' || p === 'darwin' || p === 'linux' ? p : null
 }
 
 /** Carpeta del sistema donde se anota el arranque automático (null = no tocar nada). */
 function entryDir(p: AutostartPlatform): string | null {
-  // VINOH_AUTOSTART_DIR: para las pruebas (una carpeta temporal en vez de la real de la compu).
-  const override = process.env.VINOH_AUTOSTART_DIR
-  if (override) return path.resolve(override)
-  // Modo de prueba (base en memoria): nunca tocar el inicio real de la computadora.
-  if (IN_MEMORY) return null
+  if (IN_MEMORY) {
+    // Modo de prueba: nunca tocar el inicio real de la computadora.
+    const override = process.env.VINOH_AUTOSTART_DIR
+    return override ? path.resolve(override) : null
+  }
   const home = os.homedir()
   if (p === 'win32') {
     const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming')
@@ -143,7 +152,11 @@ function windowsVbs(node: string, _script: string, root: string, env: [string, s
     'On Error Resume Next',
     `sh.CurrentDirectory = ${vbsStr(root)}`,
     'If Err.Number <> 0 Then',
-    `  MsgBox ${vbsStr(`VINOH! no pudo arrancar solo: no se encuentra su carpeta (${root}).`)} & vbCrLf & ${vbsStr('Si la moviste, abrí VINOH! desde la carpeta nueva y volvé a activar el arranque automático en Configuración.')}, 48, ${title}`,
+    // 52 = botones Sí/No + ícono de aviso; 6 = eligió «Sí». Si la carpeta ya no existe, que no sea un
+    // cartel para siempre: con «Sí», este archivo se borra solo.
+    `  If MsgBox(${vbsStr(`VINOH! no pudo arrancar solo: no se encuentra su carpeta (${root}).`)} & vbCrLf & ${vbsStr('Si la moviste, abrí VINOH! desde la carpeta nueva y volvé a activar el arranque automático en Configuración.')} & vbCrLf & vbCrLf & ${vbsStr('¿Dejar de intentarlo cada vez que prendés la compu?')}, 52, ${title}) = 6 Then`,
+    '    CreateObject("Scripting.FileSystemObject").DeleteFile WScript.ScriptFullName',
+    '  End If',
     '  WScript.Quit 1',
     'End If',
     `sh.Run ${vbsStr(`"${node}" "${WINDOWS_LAUNCHER}"`)}, 0, False`,
@@ -171,6 +184,8 @@ function windowsCmd(node: string, _script: string, root: string, env: [string, s
     'echo.',
     'echo   VINOH! no pudo arrancar solo: no se encuentra su carpeta.',
     'echo   Si la moviste, abri VINOH! desde la carpeta nueva y volve a activar el arranque automatico en Configuracion.',
+    'echo   Para que deje de intentarlo cada vez que prendes la compu, borra este archivo:',
+    'echo   %~f0',
     'echo.',
     'pause',
     '',
@@ -245,49 +260,63 @@ function linuxDesktop(node: string, script: string, root: string, env: [string, 
   ].join('\n')
 }
 
-/** Lee el primer argumento entre comillas que aparece después de `env VAR=…` en un Exec. */
-function parseDesktopExecNode(exec: string): string | null {
+/** Los argumentos entre comillas de un Exec, ya sin el escapado. */
+function desktopExecArgs(exec: string): string[] {
   const args: string[] = []
   const re = /"((?:[^"\\]|\\.)*)"/g
   for (let m = re.exec(exec); m; m = re.exec(exec)) args.push(m[1].replace(/\\(.)/g, '$1').replace(/%%/g, '%'))
-  return args.find((a) => !/^[A-Z_]+=/.test(a)) ?? null
+  return args
 }
 
-// Lectores: de un archivo ya escrito, la carpeta de VINOH! y el Node que figuran.
-type Parsed = { dir: string | null; node: string | null }
+// Lectores: de un archivo ya escrito, la carpeta de VINOH!, el Node y las variables que figuran.
+// `env` es null si esa parte no se pudo leer (un archivo editado a mano, por ejemplo).
+type Parsed = { dir: string | null; node: string | null; env: [string, string][] | null }
+const ENV_NAME = /^[A-Z][A-Z0-9_]*$/
 
 function parseVbs(c: string): Parsed {
   const d = /sh\.CurrentDirectory = "((?:[^"]|"")*)"/.exec(c)?.[1]
   const n = /sh\.Run """((?:[^"]|"")*?)"" /.exec(c)?.[1]
-  return { dir: d !== undefined ? vbsUnstr(d) : null, node: n !== undefined ? vbsUnstr(n) : null }
+  const env: [string, string][] = []
+  for (const m of c.matchAll(/^env\("((?:[^"]|"")*)"\) = "((?:[^"]|"")*)"\r?$/gm)) env.push([vbsUnstr(m[1]), vbsUnstr(m[2])])
+  return { dir: d !== undefined ? vbsUnstr(d) : null, node: n !== undefined ? vbsUnstr(n) : null, env: env.length ? env : null }
 }
 
 function parseCmd(c: string): Parsed {
   const d = /^cd \/d "([^"]*)"/m.exec(c)?.[1]
   const n = /^start "VINOH! Finanzas" \/min "([^"]*)"/m.exec(c)?.[1]
-  return { dir: d !== undefined ? d.replace(/%%/g, '%') : null, node: n !== undefined ? n.replace(/%%/g, '%') : null }
+  const env: [string, string][] = []
+  for (const m of c.matchAll(/^set "([A-Z][A-Z0-9_]*)=([^"]*)"\r?$/gm)) env.push([m[1], m[2].replace(/%%/g, '%')])
+  return { dir: d !== undefined ? d.replace(/%%/g, '%') : null, node: n !== undefined ? n.replace(/%%/g, '%') : null, env: env.length ? env : null }
 }
 
 function parsePlist(c: string): Parsed {
   const d = /<key>WorkingDirectory<\/key>\s*<string>([^<]*)<\/string>/.exec(c)?.[1]
   const n = /<key>ProgramArguments<\/key>\s*<array>\s*<string>([^<]*)<\/string>/.exec(c)?.[1]
-  return { dir: d !== undefined ? unxml(d) : null, node: n !== undefined ? unxml(n) : null }
+  const block = /<key>EnvironmentVariables<\/key>\s*<dict>([\s\S]*?)<\/dict>/.exec(c)?.[1]
+  const env: [string, string][] = []
+  // PATH no es una variable de VINOH!: se arma de nuevo con la carpeta del Node que corresponda.
+  for (const m of (block ?? '').matchAll(/<key>([^<]*)<\/key>\s*<string>([^<]*)<\/string>/g)) if (unxml(m[1]) !== 'PATH') env.push([unxml(m[1]), unxml(m[2])])
+  return { dir: d !== undefined ? unxml(d) : null, node: n !== undefined ? unxml(n) : null, env: env.length ? env : null }
 }
 
 function parseDesktop(c: string): Parsed {
   const d = /^Path=(.*)$/m.exec(c)?.[1]
   const e = /^Exec=(.*)$/m.exec(c)?.[1]
-  return { dir: d !== undefined ? undesktopString(d) : null, node: e !== undefined ? parseDesktopExecNode(undesktopString(e)) : null }
+  const args = e !== undefined ? desktopExecArgs(undesktopString(e)) : []
+  // Primero van las variables (NOMBRE=valor) y después Node y el lanzador.
+  const firstCommand = args.findIndex((a) => !ENV_NAME.test(a.split('=')[0]) || !a.includes('='))
+  const env = (firstCommand < 0 ? args : args.slice(0, firstCommand)).map((a): [string, string] => [a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)])
+  return { dir: d !== undefined ? undesktopString(d) : null, node: firstCommand >= 0 ? args[firstCommand] : null, env: env.length ? env : null }
 }
-
-/** Solo para las pruebas: armar y leer cada formato con rutas raras (espacios, tildes, $, %, comillas). */
-export const _formats = { windowsVbs, windowsCmd, macPlist, linuxDesktop, parseVbs, parseCmd, parsePlist, parseDesktop }
 
 // ───────────────────────── Qué archivo usar en esta compu ─────────────────────────
 
 interface Context {
   platform: AutostartPlatform
+  /** Carpeta de inicio de sesión donde va el archivo. */
   dir: string
+  /** El Node con el que arrancaría hoy. */
+  node: string
   /** El archivo que se escribe al activar. */
   preferred: Entry
   /** Todos los archivos posibles (al desactivar se borran todos). */
@@ -297,19 +326,71 @@ interface Context {
 }
 
 function windowsHasVbscript(): boolean {
-  // Probando otro sistema: se asume que sí, salvo que la prueba pida lo contrario.
-  if (process.env.VINOH_AUTOSTART_PLATFORM) return process.env.VINOH_AUTOSTART_VBS !== '0'
+  // En las pruebas (simulando Windows) se asume que sí, salvo que la prueba pida lo contrario.
+  if (IN_MEMORY && process.env.VINOH_AUTOSTART_PLATFORM) return process.env.VINOH_AUTOSTART_VBS !== '0'
   const sys = path.join(process.env.SystemRoot || process.env.windir || 'C:\\Windows', 'System32')
   return fs.existsSync(path.join(sys, 'wscript.exe')) && fs.existsSync(path.join(sys, 'vbscript.dll'))
 }
 
-/** ¿La carpeta de VINOH! está donde macOS pide permiso para leer (Escritorio, Documentos, Descargas, iCloud)? */
+/** Dos rutas de carpeta, ¿son la misma? (En Windows y Mac, mayúsculas y minúsculas no distinguen.) */
+function sameDir(a: string | null, b: string, p: AutostartPlatform): boolean {
+  if (a === null) return false
+  const norm = (x: string) => {
+    const trimmed = x.replace(/[\\/]+$/, '')
+    return p === 'linux' ? trimmed : trimmed.toLowerCase()
+  }
+  return norm(a) === norm(b)
+}
+
+/**
+ * ¿La carpeta de VINOH! está donde macOS pide permiso para leer? (Escritorio, Documentos, Descargas,
+ * iCloud y otras nubes, discos externos o de red.) Un programa que arranca solo no puede pedirlo bien.
+ */
 function macProtectedFolder(root: string): boolean {
   const home = os.homedir()
-  return ['Desktop', 'Documents', 'Downloads', path.join('Library', 'Mobile Documents')]
-    .map((d) => path.join(home, d))
-    .some((d) => root === d || root.startsWith(d + path.sep))
+  const folders = ['Desktop', 'Documents', 'Downloads', path.join('Library', 'Mobile Documents'), path.join('Library', 'CloudStorage')].map((d) => path.join(home, d))
+  return root.startsWith('/Volumes/') || folders.some((d) => root === d || root.startsWith(d + path.sep))
 }
+
+/** En Windows: ¿la carpeta está fuera del disco de la compu? Devuelve dónde (ej. "E:"), o null. */
+function windowsOutsideSystemDrive(root: string): string | null {
+  if (root.startsWith('\\\\')) return 'una carpeta de red'
+  const drive = /^[a-z]:/i.exec(root)?.[0].toUpperCase()
+  const system = (process.env.SystemDrive || 'C:').toUpperCase()
+  return drive && drive !== system ? drive : null
+}
+
+// Saltos de línea y otros caracteres de control (y los separadores de línea de Unicode): no hay forma
+// de anotarlos bien en ninguno de los cuatro formatos, y cortarían el archivo en dos.
+const UNSAFE_CHARS = /[\u0000-\u001f\u007f\u2028\u2029]/
+
+/** Si algo no se puede anotar sin ambigüedad, no se anota nada (mejor que anotar algo que arranque otra cosa). */
+function assertRepresentable(p: AutostartPlatform, node: string, root: string, env: [string, string][]) {
+  // Los nombres de las variables los pone el programa (VINOH_AUTOSTART, PORT…); al corregir un archivo
+  // que ya existía salen de ese archivo, y uno editado a mano podría traer cualquier cosa.
+  if (env.some(([k]) => !ENV_NAME.test(k))) {
+    throw new AutostartError('El arranque automático tiene anotada una variable con un nombre que no reconocemos. Para dejarlo bien, tocá «Actualizar para esta carpeta» en Configuración → Arranque automático.')
+  }
+  const values = [node, root, ...env.map(([, v]) => v)]
+  if (values.some((v) => UNSAFE_CHARS.test(v)) || (p === 'win32' && values.some((v) => v.includes('"')))) {
+    throw new AutostartError(
+      'El nombre de la carpeta de VINOH! (o el de la carpeta de Node o la de los datos) tiene caracteres que no se pueden anotar en el arranque automático. Mové VINOH! a una carpeta con un nombre simple y probá de nuevo.',
+    )
+  }
+  // En Windows, la línea que arranca Node pasa por «Run», que reemplaza los %NOMBRE% que encuentra:
+  // un Node en una carpeta con dos % en el nombre podría terminar siendo otra ruta.
+  if (p === 'win32' && /%[^%]*%/.test(node)) {
+    throw new AutostartError('Node está instalado en una carpeta con «%» en el nombre, y así no se puede anotar el arranque automático. Instalá Node en su lugar habitual y probá de nuevo.')
+  }
+  // En Linux las variables se pasan con «env NOMBRE=valor … node …»: un Node en una carpeta con «=»
+  // se tomaría como una variable más.
+  if (p === 'linux' && node.includes('=')) {
+    throw new AutostartError('Node está instalado en una carpeta con «=» en el nombre, y así no se puede anotar el arranque automático. Instalá Node en su lugar habitual y probá de nuevo.')
+  }
+}
+
+/** Solo para las pruebas: armar, leer y validar cada formato con rutas raras (espacios, tildes, $, %, comillas). */
+export const _formats = { windowsVbs, windowsCmd, macPlist, linuxDesktop, parseVbs, parseCmd, parsePlist, parseDesktop, assertRepresentable }
 
 function context(): Context | { reason: string } {
   const p = platform()
@@ -319,60 +400,57 @@ function context(): Context | { reason: string } {
   const root = PROJECT_ROOT
   const script = path.join(root, 'scripts', 'iniciar.mjs')
   const node = nodeBinary(p)
-  const build = (fn: typeof windowsVbs) => (openBrowser: boolean) => fn(node, script, root, launchEnv(openBrowser))
+  const entry = (file: string, encoding: Entry['encoding'], fn: typeof windowsVbs, parse: Entry['parse']): Entry => ({
+    file,
+    encoding,
+    parse,
+    generate: (n, env) => fn(n, script, root, env),
+    build: (openBrowser) => fn(node, script, root, launchEnv(openBrowser)),
+  })
 
   if (p === 'win32') {
-    const vbs: Entry = {
-      file: path.join(dir, 'VINOH Finanzas.vbs'),
-      encoding: 'utf16le-bom', // así funcionan carpetas con tildes o ñ (ej. C:\Users\María)
-      build: build(windowsVbs),
-      parse: parseVbs,
-    }
-    const cmd: Entry = {
-      file: path.join(dir, 'VINOH Finanzas.cmd'),
-      encoding: 'utf8',
-      build: build(windowsCmd),
-      parse: parseCmd,
-    }
+    // .vbs en UTF-16: así funcionan carpetas con tildes o ñ (ej. C:\Users\María).
+    const vbs = entry(path.join(dir, 'VINOH Finanzas.vbs'), 'utf16le-bom', windowsVbs, parseVbs)
+    const cmd = entry(path.join(dir, 'VINOH Finanzas.cmd'), 'utf8', windowsCmd, parseCmd)
     const hasVbs = windowsHasVbscript()
+    const outside = windowsOutsideSystemDrive(root)
+    const warnings = [
+      hasVbs ? null : 'Esta compu no tiene VBScript, así que VINOH! va a arrancar en una ventana minimizada en la barra de tareas: no la cierres (si la cerrás, VINOH! se apaga hasta que lo vuelvas a abrir).',
+      outside
+        ? `La carpeta de VINOH! no está en el disco de la compu (está en ${outside}). Si es un pendrive, un disco externo o una carpeta de red, el arranque automático solo funciona cuando está conectado, y abre lo que encuentre ahí. Lo más seguro es copiar la carpeta de VINOH! al disco de la compu y activarlo desde esa copia.`
+        : null,
+    ].filter(Boolean)
     return {
       platform: p,
       dir,
+      node,
       preferred: hasVbs ? vbs : cmd,
       entries: [vbs, cmd],
       method: hasVbs
         ? 'Un acceso en tu carpeta «Inicio» de Windows: al iniciar sesión arranca VINOH! sin ventana negra.'
         : 'Un acceso en tu carpeta «Inicio» de Windows: al iniciar sesión arranca VINOH! en una ventana minimizada.',
-      warning: hasVbs ? null : 'Esta compu no tiene VBScript, así que VINOH! va a arrancar en una ventana minimizada en la barra de tareas: no la cierres (si la cerrás, VINOH! se apaga hasta que lo vuelvas a abrir).',
+      warning: warnings.length ? warnings.join(' ') : null,
     }
   }
   if (p === 'darwin') {
-    const plist: Entry = {
-      file: path.join(dir, `${MAC_LABEL}.plist`),
-      encoding: 'utf8',
-      build: build(macPlist),
-      parse: parsePlist,
-    }
+    const plist = entry(path.join(dir, `${MAC_LABEL}.plist`), 'utf8', macPlist, parsePlist)
     return {
       platform: p,
       dir,
+      node,
       preferred: plist,
       entries: [plist],
       method: 'Un «LaunchAgent» de macOS: al iniciar sesión arranca VINOH! en segundo plano (macOS puede avisarte «Se agregó un elemento en segundo plano: node»; es esto).',
       warning: macProtectedFolder(root)
-        ? 'La carpeta de VINOH! está en Escritorio, Documentos, Descargas o iCloud. Al arrancar solo, macOS puede pedir permiso para leerla (un aviso sobre «node»: tocá «Permitir»). Si al prender la compu no arranca, mové la carpeta de VINOH! a tu carpeta de usuario y volvé a activar esta opción.'
+        ? 'La carpeta de VINOH! está en un lugar donde macOS pide permiso para leer (Escritorio, Documentos, Descargas, iCloud u otra nube, o un disco externo). Al arrancar solo, macOS puede mostrar un aviso sobre «node»: tocá «Permitir». Si al prender la compu no arranca, mové la carpeta de VINOH! a tu carpeta de usuario y volvé a activar esta opción.'
         : null,
     }
   }
-  const desktop: Entry = {
-    file: path.join(dir, 'vinoh-finanzas.desktop'),
-    encoding: 'utf8',
-    build: build(linuxDesktop),
-    parse: parseDesktop,
-  }
+  const desktop = entry(path.join(dir, 'vinoh-finanzas.desktop'), 'utf8', linuxDesktop, parseDesktop)
   return {
     platform: p,
     dir,
+    node,
     preferred: desktop,
     entries: [desktop],
     method: 'Un acceso en ~/.config/autostart: al iniciar sesión en el escritorio (GNOME, KDE, XFCE…) arranca VINOH! en segundo plano.',
@@ -397,20 +475,47 @@ function encode(e: Entry, content: string): Buffer {
   return e.encoding === 'utf16le-bom' ? Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(content, 'utf16le')]) : Buffer.from(content, 'utf8')
 }
 
-/** Escribe a un temporal y lo renombra: nunca queda un archivo a medias en la carpeta de inicio. */
-function writeEntry(e: Entry, content: string) {
-  const tmp = `${e.file}.tmp`
+function rmQuiet(file: string) {
   try {
-    fs.mkdirSync(path.dirname(e.file), { recursive: true })
-    fs.writeFileSync(tmp, encode(e, content))
+    fs.unlinkSync(file)
+  } catch {
+    /* no estaba */
+  }
+}
+
+const TEMP_NAME = /^\.vinoh-autostart-\d+\.tmp$/
+
+/** Borra temporales propios que hayan quedado de un intento cortado (al lado de la carpeta de inicio, o adentro). */
+function removeStrayTemps(ctx: Context) {
+  for (const e of ctx.entries) rmQuiet(`${e.file}.tmp`)
+  try {
+    const parent = path.dirname(ctx.dir)
+    for (const f of fs.readdirSync(parent)) if (TEMP_NAME.test(f)) rmQuiet(path.join(parent, f))
+  } catch {
+    /* la carpeta todavía no existe */
+  }
+}
+
+/**
+ * Escribe el archivo completo en un temporal y recién después lo pone en su lugar: en la carpeta de
+ * inicio nunca queda un archivo a medias. El temporal va AL LADO de esa carpeta, no adentro: Windows
+ * abre al iniciar sesión todo lo que encuentra en «Inicio», también un temporal olvidado.
+ */
+function writeEntry(ctx: Context, e: Entry, content: string) {
+  const tmp = path.join(path.dirname(ctx.dir), `.vinoh-autostart-${process.pid}.tmp`)
+  try {
+    fs.mkdirSync(ctx.dir, { recursive: true })
+    const fd = fs.openSync(tmp, 'w', 0o644)
+    try {
+      fs.writeFileSync(fd, encode(e, content))
+      fs.fsyncSync(fd) // que esté en el disco antes de ocupar su lugar (si se corta la luz, no queda vacío)
+    } finally {
+      fs.closeSync(fd)
+    }
     fs.renameSync(tmp, e.file)
   } catch (err) {
-    try {
-      fs.unlinkSync(tmp)
-    } catch {
-      /* no quedó */
-    }
-    throw new AutostartError(`No pudimos anotar el arranque automático en ${path.dirname(e.file)} (${(err as Error).message}). Revisá que esa carpeta se pueda escribir.`)
+    rmQuiet(tmp)
+    throw new AutostartError(`No pudimos anotar el arranque automático en ${ctx.dir} (${(err as Error).message}). Revisá que esa carpeta se pueda escribir.`)
   }
 }
 
@@ -430,7 +535,7 @@ function logFile(p: AutostartPlatform): string | null {
 
 export function autostartStatus(): AutostartStatus {
   const ctx = context()
-  const base = { current_dir: PROJECT_ROOT, target_dir: null, file: null, warning: null, log_file: null }
+  const base = { current_dir: PROJECT_ROOT, target_dir: null, other_folder: false, file: null, warning: null, log_file: null }
   if ('reason' in ctx) return { ...base, supported: false, reason: ctx.reason, enabled: false, open_browser: true, outdated: false, method: '' }
   const found = ctx.entries.map((e) => ({ e, content: readEntry(e) })).find((x) => x.content !== null)
   const status: AutostartStatus = {
@@ -447,47 +552,80 @@ export function autostartStatus(): AutostartStatus {
   }
   if (!found || found.content === null) return status
   const content = found.content
+  const parsed = found.e.parse(content)
   const exact = [true, false].find((ob) => found.e.build(ob) === content)
+  const browser = parsed.env?.find(([k]) => k === 'VINOH_OPEN_BROWSER')?.[1]
   return {
     ...status,
     enabled: true,
     file: found.e.file,
-    open_browser: exact ?? !/VINOH_OPEN_BROWSER[^0-9]{0,30}0/.test(content),
-    outdated: exact === undefined,
-    target_dir: found.e.parse(content).dir,
+    open_browser: exact ?? (browser !== undefined ? browser !== '0' : !/VINOH_OPEN_BROWSER[^0-9]{0,30}0/.test(content)),
+    // Desactualizado: no es exactamente lo que se anotaría hoy, o es de un tipo de archivo que esta
+    // compu ya no usa (quedó un .vbs y ya no hay VBScript: figuraría activado pero no arrancaría).
+    outdated: exact === undefined || found.e.file !== ctx.preferred.file,
+    target_dir: parsed.dir,
+    other_folder: !sameDir(parsed.dir, PROJECT_ROOT, ctx.platform),
   }
 }
 
-export function setAutostart(enabled: boolean, openBrowser: boolean): AutostartStatus {
+/**
+ * Activa o desactiva. `takeOver`: confirma que se quiere apuntar a ESTA carpeta un arranque que hoy
+ * abre otra (o que no se pudo leer). Sin esa confirmación no se pisa: cambiar una opción desde una
+ * copia de VINOH! no puede repuntar en silencio el arranque de la otra.
+ */
+export function setAutostart(enabled: boolean, openBrowser: boolean, opts: { takeOver?: boolean } = {}): AutostartStatus {
   const ctx = context()
   if ('reason' in ctx) throw new AutostartError(ctx.reason)
   if (enabled) {
-    writeEntry(ctx.preferred, ctx.preferred.build(openBrowser))
+    const now = autostartStatus()
+    if (now.enabled && now.other_folder && !opts.takeOver) {
+      throw new AutostartError(
+        now.target_dir
+          ? `El arranque automático ya está activado para otra carpeta (${now.target_dir}). Si querés que abra esta, tocá «Actualizar para esta carpeta».`
+          : 'El arranque automático tiene un archivo que no pudimos leer. Para dejarlo bien para esta carpeta, tocá «Actualizar para esta carpeta».',
+      )
+    }
+    const env = launchEnv(openBrowser)
+    assertRepresentable(ctx.platform, ctx.node, PROJECT_ROOT, env)
+    writeEntry(ctx, ctx.preferred, ctx.preferred.generate(ctx.node, env))
     for (const e of ctx.entries) if (e.file !== ctx.preferred.file) removeEntry(e)
   } else {
     for (const e of ctx.entries) removeEntry(e)
   }
+  removeStrayTemps(ctx)
   return autostartStatus()
 }
 
 /**
- * Al abrir VINOH!: si el arranque automático es de ESTA carpeta pero apunta a un Node que ya no
- * existe (se actualizó o cambió de lugar), se corrige solo. Si es de otra carpeta, no se toca: lo
- * decide la persona desde Configuración. Devuelve un aviso para la consola, o null.
+ * Al abrir VINOH!: si el arranque automático es de ESTA carpeta pero ya no podría arrancar —apunta a
+ * un Node que no existe más (se actualizó o cambió de lugar), o es un tipo de archivo que esta compu
+ * ya no corre— se corrige solo, cambiando únicamente eso: la carpeta de datos, el puerto y la opción
+ * del navegador quedan como estaban anotados. Si es de otra carpeta, o no se puede leer, no se toca:
+ * lo decide la persona desde Configuración. Devuelve un aviso para la consola, o null.
  */
 export function refreshAutostartIfStale(): string | null {
   const ctx = context()
   if ('reason' in ctx) return null
+  removeStrayTemps(ctx)
   const st = autostartStatus()
   if (!st.enabled || !st.outdated) return null
   const found = ctx.entries.find((e) => e.file === st.file)
   const content = found ? readEntry(found) : null
   if (!found || content === null) return null
-  const { dir, node } = found.parse(content)
-  if (dir !== PROJECT_ROOT) {
-    return `El arranque automático abre VINOH! desde otra carpeta (${dir ?? 'desconocida'}). Si querés que abra esta, entrá a Configuración → Arranque automático.`
-  }
-  if (node && fs.existsSync(node)) return null // es de esta carpeta y su Node existe: lo dejamos como está
-  setAutostart(true, st.open_browser)
-  return 'El arranque automático apuntaba a una versión de Node que ya no está: lo actualizamos.'
+  const parsed = found.parse(content)
+  const fixHint = 'entrá a Configuración → Arranque automático y tocá «Actualizar para esta carpeta»'
+  if (parsed.dir === null) return `No pudimos leer el archivo del arranque automático (${found.file}). Para dejarlo bien, ${fixHint}.`
+  if (!sameDir(parsed.dir, PROJECT_ROOT, ctx.platform)) return `El arranque automático abre VINOH! desde otra carpeta (${parsed.dir}). Si querés que abra esta, ${fixHint}.`
+  const nodeGone = parsed.node !== null && !fs.existsSync(parsed.node)
+  const wrongKind = found.file !== ctx.preferred.file
+  if (!nodeGone && !wrongKind) return null // arrancaría igual: se respeta como está
+  // Sin variables legibles (o con alguna de nombre raro: un archivo editado a mano) no se reescribe solo.
+  if (parsed.env === null || parsed.env.some(([k]) => !ENV_NAME.test(k))) return `El arranque automático necesita una corrección que no pudimos hacer solos. Para dejarlo bien, ${fixHint}.`
+  const node = nodeGone || parsed.node === null ? ctx.node : parsed.node
+  assertRepresentable(ctx.platform, node, PROJECT_ROOT, parsed.env)
+  writeEntry(ctx, ctx.preferred, ctx.preferred.generate(node, parsed.env))
+  for (const e of ctx.entries) if (e.file !== ctx.preferred.file) removeEntry(e)
+  return nodeGone
+    ? 'El arranque automático apuntaba a una versión de Node que ya no está: lo actualizamos.'
+    : 'El arranque automático usaba un tipo de archivo que esta compu ya no puede correr: lo pasamos al que sí.'
 }

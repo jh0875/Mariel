@@ -14,10 +14,17 @@ if errorlevel 1 (
   exit /b 1
 )
 node scripts\iniciar.mjs
-rem 10 = VINOH! ya estaba abierto (por ejemplo, arranco solo al prender la compu): no se cerro nada.
-if "%errorlevel%"=="10" (
+set "RC=%errorlevel%"
+rem 80 = este mismo VINOH! ya estaba abierto (por ejemplo, arranco solo al prender la compu): no se cerro nada.
+if "%RC%"=="80" (
   timeout /t 5 /nobreak >nul
   exit /b 0
+)
+rem 81 = hay OTRO VINOH! abierto o estos datos estan en uso: este no se abrio. La explicacion quedo arriba.
+if "%RC%"=="81" (
+  echo.
+  pause
+  exit /b 1
 )
 echo.
 echo   VINOH! se cerro. Podes cerrar esta ventana.

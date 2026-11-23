@@ -2,11 +2,15 @@
 // nadie de afuera puede entrar.
 import './lib/quiet'
 import { exec } from 'node:child_process'
+import fs from 'node:fs'
+import http from 'node:http'
+import path from 'node:path'
 
 // Se importan después de silenciar el aviso de node:sqlite (los import estáticos se resuelven antes).
 const { createApp } = await import('./app')
 const { autoBackup, cleanupLeftovers, isCorruptError, startAutoBackupTimer } = await import('./lib/backup')
-const { DB_PATH, DATA_DIR, BACKUP_DIR, RecoveryError, UpgradeBackupError, closeDatabase } = await import('./db')
+const { PROJECT_ROOT, DB_PATH, DATA_DIR, BACKUP_DIR, IN_MEMORY, RecoveryError, UpgradeBackupError, closeDatabase } = await import('./db')
+const { acquireDataLock, DataDirBusyError } = await import('./lib/instance-lock')
 const { refreshAutostartIfStale } = await import('./lib/autostart')
 const { onShutdownRequest } = await import('./lib/lifecycle')
 
@@ -16,8 +20,12 @@ const URL = `http://localhost:${PORT}`
 const say = (msg = '') => console.log(msg ? `  ${msg}` : '')
 /** Arrancó solo al prender la compu (sin ventana): ver lib/autostart.ts. */
 const AUTOSTART = process.env.VINOH_AUTOSTART === '1'
-/** Código de salida "ya estaba abierto": el lanzador de Windows lo usa para no decir «VINOH! se cerró». */
-const ALREADY_RUNNING_EXIT = 10
+// Códigos de salida que entiende el lanzador (scripts/iniciar.mjs e INICIAR-VINOH-Windows.bat).
+// Son números altos a propósito: del 1 al 14 los usa Node para sus propios errores.
+/** Este mismo VINOH! ya estaba abierto: no se cerró nada (el lanzador no dice «VINOH! se cerró»). */
+const EXIT_ALREADY_OPEN = 80
+/** Hay OTRO VINOH! abierto (otra carpeta u otros datos), o estos datos están en uso: este no se abrió. */
+const EXIT_NOT_THIS_ONE = 81
 
 function openBrowser(url: string) {
   if (process.env.VINOH_OPEN_BROWSER !== '1') return
@@ -27,28 +35,133 @@ function openBrowser(url: string) {
   })
 }
 
-/** ¿Lo que está en ese puerto es VINOH!? */
-async function isVinohRunning(): Promise<boolean> {
-  try {
-    const r = await fetch(`http://${HOST}:${PORT}/api/health`, { signal: AbortSignal.timeout(2000) })
-    const body = (await r.json()) as { app?: string }
-    return body?.app === 'VINOH! Finanzas'
-  } catch {
-    return false
-  }
+interface Running {
+  /** Carpeta del programa que está contestando (las versiones anteriores no lo decían). */
+  dir?: string
+  data_dir?: string | null
 }
 
-function alreadyOpen() {
+/**
+ * Qué VINOH! contesta en ese puerto (null: ninguno, o no contestó a tiempo).
+ * Se pregunta con `node:http` y no con `fetch` a propósito: `fetch` agrega por su cuenta encabezados
+ * de navegador (`Sec-Fetch-*`), y la API rechaza los pedidos que dicen venir de otra página (ver
+ * lib/guard.ts). Así esta pregunta no depende de qué encabezados decida mandar cada versión de Node.
+ */
+function whoIsRunning(timeoutMs = 2000): Promise<Running | null> {
+  return new Promise((resolve) => {
+    // Un solo reloj para todo (conectar, esperar y leer): si no llegó completo a tiempo, no contestó.
+    const timer = setTimeout(() => done(null), timeoutMs)
+    const done = (value: Running | null) => {
+      clearTimeout(timer)
+      req.destroy()
+      resolve(value)
+    }
+    const req = http.get({ host: HOST, port: PORT, path: '/api/health', agent: false }, (res) => {
+      let text = ''
+      res.setEncoding('utf8')
+      res.on('data', (chunk: string) => {
+        text += chunk
+        if (text.length > 64 * 1024) done(null) // un VINOH! contesta unas pocas líneas: esto es otra cosa
+      })
+      res.on('end', () => {
+        try {
+          const body = JSON.parse(text) as { app?: string } & Running
+          done(body?.app === 'VINOH! Finanzas' ? body : null)
+        } catch {
+          done(null)
+        }
+      })
+      res.on('error', () => done(null))
+    })
+    req.on('error', () => done(null))
+  })
+}
+
+/** Dos rutas, ¿son la misma carpeta? (Sigue los accesos directos; en Windows y Mac las mayúsculas no distinguen.) */
+function samePath(a: string, b: string): boolean {
+  const norm = (p: string) => {
+    let r = path.resolve(p)
+    try {
+      r = fs.realpathSync(r)
+    } catch {
+      /* no existe en esta compu: se compara como está escrita */
+    }
+    return process.platform === 'linux' ? r : r.toLowerCase()
+  }
+  return norm(a) === norm(b)
+}
+
+/** ¿El que contesta es ESTE VINOH! (la misma carpeta del programa y los mismos datos)? */
+function isThisOne(r: Running): boolean {
+  if (typeof r.dir !== 'string') return true // una versión anterior, que no decía cuál era
+  if (!samePath(r.dir, PROJECT_ROOT)) return false
+  return typeof r.data_dir === 'string' && !IN_MEMORY ? samePath(r.data_dir, DATA_DIR) : true
+}
+
+function alreadyOpen(): never {
   say()
   say(`🍷  VINOH! ya estaba abierto. Te lo abro en el navegador: ${URL}`)
   say('    (Esta ventana se puede cerrar: el programa sigue andando en segundo plano o en otra ventana.)')
   say()
   openBrowser(URL)
-  process.exit(ALREADY_RUNNING_EXIT)
+  process.exit(EXIT_ALREADY_OPEN)
 }
 
-// Si ya está abierto, no tocamos nada (ni limpieza ni copias): solo abrimos el navegador.
-if (await isVinohRunning()) alreadyOpen()
+/**
+ * En este puerto contesta un VINOH! que no es este (otra copia del programa, u otros datos). Decir
+ * "ya estaba abierto" sería engañoso: la persona seguiría cargando ventas en la otra copia sin saberlo.
+ */
+function otherRunning(r: Running): never {
+  say()
+  say('⚠️  Ya hay un VINOH! abierto en esta compu, pero es OTRO: no es este.')
+  say(`    El que está abierto: ${r.dir}${r.data_dir ? `  (datos: ${r.data_dir})` : ''}`)
+  say(`    Este:                ${PROJECT_ROOT}${IN_MEMORY ? '' : `  (datos: ${DATA_DIR})`}`)
+  say('    Este NO se abrió. Mientras el otro esté abierto, lo que cargues va a los datos del otro.')
+  say(`    Para usar este: abrí ${URL} en el navegador, andá a Configuración → «Cerrar VINOH!» (eso cierra`)
+  say('    el otro) y volvé a abrir este. Si el otro arranca solo al prender la compu, después entrá acá a')
+  say('    Configuración → Arranque automático y tocá «Actualizar para esta carpeta».')
+  say()
+  process.exit(EXIT_NOT_THIS_ONE)
+}
+
+/** Otro proceso tiene tomados estos datos y no contesta en nuestro puerto. */
+function dataInUse(): never {
+  say()
+  say('⚠️  Ya hay un VINOH! usando estos datos, pero no contestó.')
+  say(`    Datos: ${DATA_DIR}`)
+  say(`    Puede estar arrancando o haciendo algo largo, o estar abierto en otro puerto (este usa el ${PORT}).`)
+  say('    Esperá un minuto y volvé a abrir VINOH!. Si sigue igual, reiniciá la computadora.')
+  say()
+  process.exit(EXIT_NOT_THIS_ONE)
+}
+
+function whoAnswered(r: Running): never {
+  if (isThisOne(r)) alreadyOpen()
+  otherRunning(r)
+}
+
+// 1) Si ya hay un VINOH! contestando en este puerto, no tocamos nada (ni limpieza ni copias): si es
+//    este mismo, solo se abre el navegador; si es otro, se avisa.
+const running = await whoIsRunning()
+if (running) whoAnswered(running)
+
+// 2) Antes de tocar nada de la carpeta de datos, el candado: un solo VINOH! por carpeta de datos (ver
+//    lib/instance-lock.ts). Que el puerto no conteste no alcanza para saber que no hay otro: puede
+//    estar arrancando u ocupado. Si el candado lo tiene otro, se lo espera un rato: lo normal es que
+//    sea este mismo VINOH! terminando de arrancar (por ejemplo, el que abre solo al prender la compu).
+for (let attempt = 0; ; attempt++) {
+  try {
+    acquireDataLock()
+    break
+  } catch (err) {
+    if (!(err instanceof DataDirBusyError)) throw err
+  }
+  const answered = await whoIsRunning(1000)
+  if (answered) whoAnswered(answered)
+  if (attempt >= 40) dataInUse()
+  if (attempt === 0) say('⏳  Ya hay un VINOH! usando estos datos; esperamos a que conteste…')
+  await new Promise((resolve) => setTimeout(resolve, 500))
+}
 
 /** Una restauración de copia quedó sin confirmar y no pudimos volver a poner tus datos en su lugar. */
 function recoveryFailed(err: Error): never {
@@ -163,7 +276,8 @@ server.once('listening', () => {
 server.on('error', async (err: NodeJS.ErrnoException) => {
   say()
   if (err.code === 'EADDRINUSE') {
-    if (await isVinohRunning()) alreadyOpen()
+    const answered = await whoIsRunning()
+    if (answered) whoAnswered(answered)
     say(`❌  Otro programa está usando el puerto ${PORT}, así que VINOH! no puede arrancar.`)
     say('    Cerrá ese programa y volvé a abrir VINOH!, o reiniciá la computadora.')
     say(`    (Quien sepa de sistemas puede elegir otro puerto con la variable PORT, por ejemplo PORT=3031.)`)

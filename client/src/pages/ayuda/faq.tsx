@@ -341,6 +341,32 @@ export const FAQ: FaqItem[] = [
     ),
   },
   {
+    id: 'faq-otro-vinoh',
+    q: '¿Qué significa «ya hay un VINOH! abierto, pero es OTRO»?',
+    keywords: 'otro vinoh abierto dos copias carpeta vieja nueva equivocada no se abrió ya estaba abierto datos en uso',
+    a: (
+      <>
+        Que en la compu hay <b>dos copias</b> de VINOH! (dos carpetas) y la que está andando no es la que acabás de abrir. Solo puede estar abierta una a la vez.
+        <Steps>
+          <li>
+            Fijate en el aviso cuál es la que está abierta (te muestra las dos carpetas). Si es la que querés usar, no hay nada que hacer: entrá a <b>localhost:3030</b> y listo.
+          </li>
+          <li>
+            Si querés usar la otra: en la que está abierta andá a <L to="/configuracion#arranque">Configuración → Arranque automático</L>, tocá <b>«Cerrar VINOH!»</b> y después abrí la que querías con doble clic
+            en INICIAR.
+          </li>
+          <li>
+            Si la copia vieja se abre sola al prender la compu, en la nueva andá a <L to="/configuracion#arranque">Configuración → Arranque automático</L> y tocá <b>«Actualizar para esta carpeta»</b>.
+          </li>
+        </Steps>
+        <Why>
+          Antes de avisarte «ya estaba abierto», VINOH! se fija si el que está andando es el mismo que abriste. Si no lo hiciera, podrías pasarte días cargando ventas en la copia equivocada sin darte
+          cuenta. Y nunca cambia solo cuál arranca al prender la compu: eso lo decidís vos.
+        </Why>
+      </>
+    ),
+  },
+  {
     id: 'faq-calculadora',
     q: '¿Cómo uso la calculadora de precios?',
     keywords: 'precio margen markup calcular cuánto cobrar punto de equilibrio',

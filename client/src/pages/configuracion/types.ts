@@ -61,6 +61,8 @@ export interface AutostartStatus {
   /** Activado, pero abre VINOH! desde otra carpeta o con una configuración vieja. */
   outdated: boolean
   target_dir: string | null
+  /** Activado, pero para otra carpeta (o con un archivo que no se pudo leer): cambiarlo pide confirmación. */
+  other_folder: boolean
   current_dir: string
   method: string
   file: string | null

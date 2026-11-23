@@ -16,13 +16,15 @@ const autostartInput = z
   .object({
     enabled: z.boolean({ required_error: 'Falta decir si se activa o no.', invalid_type_error: 'Falta decir si se activa o no.' }),
     open_browser: z.boolean().default(true),
+    /** Confirmación de «Actualizar para esta carpeta»: apuntar acá un arranque que hoy abre otra carpeta. */
+    take_over: z.boolean().default(false),
   })
   .strict()
 
 router.put('/system/autostart', (req, res) => {
   const body = validate(autostartInput, req.body)
   try {
-    res.json(setAutostart(body.enabled, body.open_browser))
+    res.json(setAutostart(body.enabled, body.open_browser, { takeOver: body.take_over }))
   } catch (err) {
     if (err instanceof AutostartError) throw new HttpError(409, err.message)
     throw err

@@ -4,6 +4,7 @@
 // 4) prepara la interfaz si hubo cambios, 5) abre el programa en el navegador.
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
+import http from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -12,22 +13,43 @@ process.chdir(root)
 const isWin = process.platform === 'win32'
 const PORT = Number(process.env.PORT || 3030)
 const URL = `http://localhost:${PORT}`
-/** Código de salida "ya estaba abierto" (el lanzador de Windows lo usa para no decir «VINOH! se cerró»). */
-const ALREADY_RUNNING_EXIT = 10
+// Códigos de salida que se comparten con server/index.ts y con INICIAR-VINOH-Windows.bat (números
+// altos a propósito: del 1 al 14 los usa Node para sus propios errores).
+/** Este mismo VINOH! ya estaba abierto: no se cerró nada. */
+const EXIT_ALREADY_OPEN = 80
+/** Hay OTRO VINOH! abierto (otra carpeta u otros datos), o estos datos están en uso: este no se abrió. */
+const EXIT_NOT_THIS_ONE = 81
+/** La carpeta de datos de este VINOH! (null: modo de prueba, sin disco). */
+const envDataDir = process.env.VINOH_DATA_DIR
+const dataDir = envDataDir === ':memory:' ? null : envDataDir ? path.resolve(envDataDir) : path.join(root, 'data')
 
 // Arranque automático (al prender la compu, ver server/lib/autostart.ts): no hay ventana, así que todo
-// lo que se mostraría queda anotado en data/arranque-automatico.log (se pisa en cada arranque). Si no
-// se puede escribir ahí, va a la salida normal (en Mac la guarda el sistema en ~/Library/Logs).
+// lo que se mostraría queda anotado en data/arranque-automatico.log. Si no se puede escribir ahí, va a
+// la salida normal (en Mac la guarda el sistema en ~/Library/Logs).
+// - Se abre para AGREGAR al final: un segundo intento de arranque no pisa lo que anotó el que anda.
+// - Tiene tope (LOG_MAX): cuando lo pasa, se vacía. Queda siempre lo último, y nunca llena el disco.
 const AUTOSTART = process.env.VINOH_AUTOSTART === '1'
+const LOG_MAX = 2 * 1024 * 1024
+const logPath = AUTOSTART && dataDir ? path.join(dataDir, 'arranque-automatico.log') : null
 let logFd = null
-if (AUTOSTART) {
+if (logPath) {
   try {
-    const envDir = process.env.VINOH_DATA_DIR
-    const dataDir = envDir && envDir !== ':memory:' ? path.resolve(envDir) : path.join(root, 'data')
     fs.mkdirSync(dataDir, { recursive: true })
-    logFd = fs.openSync(path.join(dataDir, 'arranque-automatico.log'), 'w')
+    logFd = fs.openSync(logPath, 'a')
   } catch {
     logFd = null
+  }
+}
+/** Vacía el registro si pasó el tope. (Por ruta y no por el archivo abierto: en Windows, uno abierto para agregar no se deja achicar.) */
+function capLog() {
+  if (logFd === null) return
+  try {
+    if (fs.statSync(logPath).size > LOG_MAX) {
+      fs.truncateSync(logPath, 0)
+      fs.writeSync(logFd, `  (el registro pasó los ${LOG_MAX / 1024 / 1024} MB y se vació para no ocupar lugar; sigue desde acá)\n`)
+    }
+  } catch {
+    /* si no se puede medir o vaciar ahora, se prueba en la próxima vuelta */
   }
 }
 /** Cómo ven los programas que lanzamos la salida: la ventana, o el archivo del arranque automático. */
@@ -36,6 +58,17 @@ const say = (msg = '') => {
   const line = `  ${msg}\n`
   if (logFd !== null) fs.writeSync(logFd, line)
   else process.stdout.write(line)
+}
+if (AUTOSTART) {
+  // Sin ventana, un error del propio lanzador no lo vería nadie: que quede anotado.
+  process.on('uncaughtException', (err) => {
+    try {
+      say(`❌  El lanzador de VINOH! falló: ${err?.stack || err}`)
+    } finally {
+      process.exit(1)
+    }
+  })
+  capLog()
 }
 
 say('')
@@ -56,22 +89,77 @@ function openBrowser(url) {
   spawn(cmd, { shell: true, stdio: 'ignore', detached: true, windowsHide: true }).on('error', () => {}).unref()
 }
 
-// 2) ¿Ya está abierto? Entonces no hace falta instalar ni preparar nada (y no tocamos la
-//    interfaz mientras se está usando): solo abrimos el navegador.
-async function vinohRunning() {
-  try {
-    const r = await fetch(`http://127.0.0.1:${PORT}/api/health`, { signal: AbortSignal.timeout(1500) })
-    return (await r.json())?.app === 'VINOH! Finanzas'
-  } catch {
-    return false
-  }
+// 2) ¿Ya hay un VINOH! abierto en este puerto? Si es ESTE (la misma carpeta del programa y los mismos
+//    datos), no hace falta instalar ni preparar nada: solo abrimos el navegador. Si es OTRO (otra copia
+//    del programa, por ejemplo una carpeta vieja que arranca sola al prender la compu), hay que
+//    avisar: decir "ya estaba abierto" haría que se sigan cargando ventas en la copia equivocada.
+//    (Que estos datos no los esté usando nadie más lo garantiza después el servidor, con un candado.)
+//    Se pregunta con `node:http` y no con `fetch` a propósito: `fetch` agrega por su cuenta encabezados
+//    de navegador (`Sec-Fetch-*`) y la API rechaza los pedidos que dicen venir de otra página (ver
+//    server/lib/guard.ts). Así esta pregunta no depende de qué mande cada versión de Node.
+function whoIsRunning(timeoutMs = 1500) {
+  return new Promise((resolve) => {
+    // Un solo reloj para todo (conectar, esperar y leer): si no llegó completo a tiempo, no contestó.
+    const timer = setTimeout(() => done(null), timeoutMs)
+    const done = (value) => {
+      clearTimeout(timer)
+      req.destroy()
+      resolve(value)
+    }
+    const req = http.get({ host: '127.0.0.1', port: PORT, path: '/api/health', agent: false }, (res) => {
+      let text = ''
+      res.setEncoding('utf8')
+      res.on('data', (chunk) => {
+        text += chunk
+        if (text.length > 64 * 1024) done(null) // un VINOH! contesta unas pocas líneas: esto es otra cosa
+      })
+      res.on('end', () => {
+        try {
+          const body = JSON.parse(text)
+          done(body?.app === 'VINOH! Finanzas' ? body : null)
+        } catch {
+          done(null)
+        }
+      })
+      res.on('error', () => done(null))
+    })
+    req.on('error', () => done(null))
+  })
 }
-if (await vinohRunning()) {
-  const openIt = process.env.VINOH_OPEN_BROWSER !== '0'
-  say(openIt ? `🍷  VINOH! ya estaba abierto. Te lo abro en el navegador: ${URL}` : `🍷  VINOH! ya estaba abierto: ${URL}`)
-  say('    (Esta ventana se puede cerrar: el programa sigue andando en segundo plano o en otra ventana.)')
-  if (openIt) openBrowser(URL)
-  process.exit(ALREADY_RUNNING_EXIT)
+/** Dos rutas, ¿son la misma carpeta? (Sigue los accesos directos; en Windows y Mac las mayúsculas no distinguen.) */
+function samePath(a, b) {
+  const norm = (p) => {
+    let r = path.resolve(p)
+    try {
+      r = fs.realpathSync(r)
+    } catch {
+      /* no existe en esta compu: se compara como está escrita */
+    }
+    return process.platform === 'linux' ? r : r.toLowerCase()
+  }
+  return norm(a) === norm(b)
+}
+const running = await whoIsRunning()
+if (running) {
+  // Las versiones anteriores no decían cuál eran (sin `dir`): se las toma como este mismo, igual que antes.
+  const sameProgram = typeof running.dir !== 'string' || samePath(running.dir, root)
+  const sameData = typeof running.data_dir !== 'string' || dataDir === null || samePath(running.data_dir, dataDir)
+  if (sameProgram && sameData) {
+    const openIt = process.env.VINOH_OPEN_BROWSER !== '0'
+    say(openIt ? `🍷  VINOH! ya estaba abierto. Te lo abro en el navegador: ${URL}` : `🍷  VINOH! ya estaba abierto: ${URL}`)
+    say('    (Esta ventana se puede cerrar: el programa sigue andando en segundo plano o en otra ventana.)')
+    if (openIt) openBrowser(URL)
+    process.exit(EXIT_ALREADY_OPEN)
+  }
+  say('⚠️  Ya hay un VINOH! abierto en esta compu, pero es OTRO: no es este.')
+  say(`    El que está abierto: ${running.dir}${running.data_dir ? `  (datos: ${running.data_dir})` : ''}`)
+  say(`    Este:                ${root}${dataDir ? `  (datos: ${dataDir})` : ''}`)
+  say('    Este NO se abrió. Mientras el otro esté abierto, lo que cargues va a los datos del otro.')
+  say(`    Para usar este: abrí ${URL} en el navegador, andá a Configuración → «Cerrar VINOH!» (eso cierra`)
+  say('    el otro) y volvé a abrir este. Si el otro arranca solo al prender la compu, después entrá acá a')
+  say('    Configuración → Arranque automático y tocá «Actualizar para esta carpeta».')
+  say('')
+  process.exit(EXIT_NOT_THIS_ONE)
 }
 
 /** Corre un comando mostrando su salida. Devuelve true si terminó bien. */
@@ -123,6 +211,14 @@ function readMarker() {
 }
 
 function install(clean, label) {
+  if (clean && AUTOSTART) {
+    // Al prender la compu no se borra ni se reinstala nada sin que nadie lo vea: puede no haber
+    // internet todavía, y un fallo pasajero dejaría el programa sin instalar.
+    fail([
+      '❌  Hay que volver a instalar lo necesario, y eso no se hace solo al prender la compu.',
+      '    Abrí VINOH! con doble clic en el archivo INICIAR: lo hace ahí, a la vista (hace falta internet).',
+    ])
+  }
   if (clean) {
     say('🧹  Borrando la instalación anterior (era de otra computadora o estaba incompleta)…')
     try {
@@ -228,3 +324,5 @@ const child = fs.existsSync(tsxCli)
   : spawn(isWin ? 'npx.cmd' : 'npx', ['tsx', 'server/index.ts'], { stdio: childStdio, shell: isWin, env })
 child.on('exit', (code) => process.exit(code ?? 0))
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => child.kill(sig))
+// Mientras el programa anda (pueden ser semanas), se vigila que el registro no pase el tope.
+if (logFd !== null) setInterval(capLog, 5000).unref()
