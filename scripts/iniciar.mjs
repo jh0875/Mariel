@@ -139,7 +139,10 @@ function samePath(a, b) {
   }
   return norm(a) === norm(b)
 }
-const running = await whoIsRunning()
+// El instalador (scripts/instalar.mjs) usa este lanzador solo para instalar y preparar la pantalla:
+// no mira si hay otro abierto (eso ya lo resolvió él) y no arranca el programa.
+const PREPARE_ONLY = process.env.VINOH_SOLO_PREPARAR === '1'
+const running = PREPARE_ONLY ? null : await whoIsRunning()
 if (running) {
   // Las versiones anteriores no decían cuál eran (sin `dir`): se las toma como este mismo, igual que antes.
   const sameProgram = typeof running.dir !== 'string' || samePath(running.dir, root)
@@ -311,6 +314,11 @@ if (!fs.existsSync(distIndex) || fs.statSync(distIndex).mtimeMs < sourcesNewest)
       '    Mandale a quien te ayuda con el sistema una foto de esta ventana.',
     ])
   }
+}
+
+if (PREPARE_ONLY) {
+  say('✅  Todo instalado y preparado.')
+  process.exit(0)
 }
 
 // 5) Arrancar (el servidor abre el navegador cuando está listo, una sola vez).

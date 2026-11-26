@@ -1,0 +1,26 @@
+VINOH! Finanzas - Como instalarlo
+=================================
+
+1. Si todavia estas viendo esto adentro del .zip: cerralo, hace clic derecho
+   en el .zip y elegi "Extraer todo...". Despues abri la carpeta nueva.
+
+2. Hace doble clic en el instalador:
+     Windows ->  INSTALAR-VINOH-Windows.bat
+     Mac     ->  INSTALAR-VINOH-Mac.command  (clic derecho -> Abrir -> Abrir)
+     Linux   ->  ./instalar-vinoh-linux.sh
+
+   Si Windows dice "Windows protegio su PC": toca "Mas informacion" y
+   despues "Ejecutar de todas formas".
+
+3. Listo. El instalador hace todo solo (la primera vez tarda unos minutos y
+   necesita internet):
+     - instala Node.js si falta (es gratis),
+     - deja VINOH! en la carpeta "VINOH" de tu usuario,
+     - pone un acceso "VINOH Finanzas" en el escritorio,
+     - hace que se abra solo cada vez que prendan la compu,
+     - y lo abre en el navegador: http://localhost:3030
+
+Despues podes borrar el .zip y esta carpeta: VINOH! ya quedo en su lugar.
+
+Para actualizar a una version nueva: bajala, descomprimila y volve a abrir
+el instalador. Tus datos y copias de seguridad se mantienen.

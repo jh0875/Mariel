@@ -7,23 +7,34 @@ Funciona **solo en tu computadora** (no está en internet): tus datos no salen d
 
 ---
 
-## 🚀 Cómo abrirlo (la primera vez)
+## 🚀 Instalarlo en una compu (3 pasos)
 
-1. **Instalá Node.js** (es gratis, se hace una sola vez): entrá a <https://nodejs.org/es/download>, bajá la versión **LTS** e instalala con "Siguiente, siguiente, finalizar".
-2. **Abrí VINOH! con doble clic** en el archivo que corresponda a tu computadora:
-   - Windows → **`INICIAR-VINOH-Windows.bat`**
-   - Mac → **`INICIAR-VINOH-Mac.command`** (la primera vez: clic derecho → *Abrir* → *Abrir*, porque macOS pregunta por archivos descargados)
-   - Linux → `./iniciar-vinoh-linux.sh`
-3. La primera vez tarda unos minutos (instala lo necesario; hace falta internet solo esa vez). Después se abre solo el navegador en **http://localhost:3030**.
-4. Te recibe una bienvenida: podés **probar con datos de ejemplo** (para jugar sin miedo) o **empezar con tus datos**.
+1. **Bajalo:** [**hacé clic acá para descargar VINOH!**](https://github.com/jh0875/Mariel/archive/refs/heads/main.zip) (baja un archivo `.zip`).
+2. **Descomprimilo:** clic derecho en el `.zip` → **«Extraer todo…»** → «Extraer». (En Mac, doble clic en el `.zip`.)
+3. **Instalalo:** abrí la carpeta que se creó y hacé doble clic en el instalador:
+   - Windows → **`INSTALAR-VINOH-Windows.bat`**
+   - Mac → **`INSTALAR-VINOH-Mac.command`** (clic derecho → *Abrir* → *Abrir*, porque macOS pregunta por archivos descargados)
+   - Linux → `./instalar-vinoh-linux.sh`
 
-> 💡 **Mientras uses el sistema, dejá abierta la ventanita negra** que aparece: es el "motor". Para cerrar VINOH!, cerrá esa ventana.
+**Listo.** El instalador hace todo solo: instala Node.js si falta (es gratis; Windows puede preguntar «¿Permitir cambios?» → *Sí*), deja VINOH! en la carpeta **`VINOH`** de tu usuario, pone un acceso **«VINOH Finanzas»** en el escritorio, lo configura para que **se abra solo cada vez que prendan la compu** y lo abre en el navegador (**http://localhost:3030**). La primera vez tarda unos minutos y necesita internet.
+
+> 💡 **Si Windows muestra «Windows protegió su PC»:** tocá **«Más información» → «Ejecutar de todas formas»**. Aparece con cualquier archivo bajado de internet.
 >
-> 💡 Podés agregar `http://localhost:3030` a favoritos del navegador, pero el programa tiene que estar abierto (paso 2) para que funcione.
+> 💡 Después de instalar podés borrar el `.zip` y la carpeta que descargaste: VINOH! ya quedó en su lugar.
+>
+> 🔄 **Para actualizar a una versión nueva:** repetí los 3 pasos. Tus datos y copias de seguridad se mantienen.
+
+Te recibe una bienvenida: podés **probar con datos de ejemplo** (para jugar sin miedo) o **empezar con tus datos**.
+
+### Abrirlo sin instalar (opcional)
+
+Si solo querés probarlo, en vez del instalador hacé doble clic en **`INICIAR-VINOH-Windows.bat`** (Mac: `INICIAR-VINOH-Mac.command`, Linux: `./iniciar-vinoh-linux.sh`). Así corre desde esa carpeta y **mientras lo uses tiene que quedar abierta la ventanita negra**: es el "motor".
 
 ## 🔁 Que se abra solo al prender la compu
 
 Si VINOH! va a estar en una compu que se usa para el negocio, lo más cómodo es que **arranque solo**:
+
+Si lo instalaste con el instalador, **ya está activado**. Si no:
 
 1. Abrilo una vez con doble clic (como arriba).
 2. Andá a **Configuración → Arranque automático** y prendé el interruptor. Si querés, tildá **«Y que además se abra en el navegador»**.
@@ -84,6 +95,7 @@ Todo esto está explicado con ejemplos en **Ayuda** dentro del programa.
 ## 🛠️ Para quien mantenga el sistema (técnico)
 
 - Requisitos: Node.js ≥ 22.13 (usa `node:sqlite`, no hay que compilar nada).
+- Instalador para usuarios: `scripts/instalar.mjs` (lo abren `INSTALAR-VINOH-*`; en Windows, si falta Node.js lo instala `scripts/instalar-node-windows.ps1` con winget o el .msi oficial). Copia el programa a `~/VINOH` sin tocar `data/`, prepara todo con `VINOH_SOLO_PREPARAR=1 node scripts/iniciar.mjs`, activa el arranque automático (`server/scripts/activar-arranque.ts`), crea el acceso del escritorio y lo arranca en segundo plano.
 - `npm install` · `npm run dev` (API en :3030 + interfaz con recarga en :5173) · `npm run build` · `npm start` · `npm test` · `npm run typecheck` · `npm run demo` (carga datos de ejemplo en `data/`).
 - Variables: `PORT` (default 3030), `VINOH_DATA_DIR` (default `./data`; `:memory:` para tests), `VINOH_OPEN_BROWSER=1`.
 - El servidor escucha solo en `127.0.0.1` y solo atiende pedidos dirigidos a `localhost`/`127.0.0.1`; todo lo que cambia datos (POST/PUT/DELETE) tiene que traer el encabezado `X-VINOH: 1` (lo manda `client/src/lib/api.ts`). Además, se rechaza cualquier pedido que el navegador marque como hecho por otra página (`Sec-Fetch-Site`). Así una página web de afuera no puede borrar ni leer los datos, ni hacer trabajar al programa (ver `server/lib/guard.ts`). Si escribís scripts contra la API, agregá ese encabezado.
